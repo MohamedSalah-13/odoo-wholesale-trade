@@ -20,6 +20,9 @@ if first_time:
     settings.set_param('auth_signup.invitation_scope', 'b2b')
     settings.set_param('auth_password_policy.minlength', '10')
     admin.write({'lang': 'ar_001', 'tz': os.environ['TIMEZONE']})
+    # أودو يحمّل الحسابات والضرائب في آخر التركيب. لو انقطع قبلها ثم تكرر، لا يحمّلها وحده.
+    if not env.company.chart_template:
+        env['account.chart.template'].try_loading(None, env.company)
 if first_time or os.environ.get('RESET_ADMIN'):
     letters = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789'  # بدون الحروف المتشابهة
     password = ''.join(secrets.choice(letters) for _ in range(16))

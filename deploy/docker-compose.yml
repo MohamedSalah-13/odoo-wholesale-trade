@@ -18,6 +18,7 @@ x-odoo: &odoo
     db: { condition: service_healthy }
   environment:
     DOMAIN: ${DOMAIN:?اكتب عنوان البرنامج في ملف .env}
+    COUNTRY: ${COUNTRY:-EG}
     MODULES: ${MODULES:-wholesale_pos}
     TIMEZONE: ${TIMEZONE:-Africa/Cairo}
     WORKERS: ${WORKERS:-2}

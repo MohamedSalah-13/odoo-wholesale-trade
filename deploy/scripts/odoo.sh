@@ -17,6 +17,21 @@ project_modules() { (cd /mnt/extra-addons && printf '%s\n' */__manifest__.py | c
 
 configure() { odoo shell --config=/deploy/odoo.conf --no-http --workers=0 --log-level=warn < /deploy/configure.py; }
 
+# قبل الحسابات: أودو يختار الضرائب والعملة وهو يركّب الحسابات. بدون هذا يختار الأمريكية (ضريبة 15%)،
+# وتغيير الدولة بعدها من شاشة الشركة لا يغيّرها.
+set_country() {
+    odoo shell --config=/deploy/odoo.conf --no-http --workers=0 --log-level=warn <<'PYTHON'
+import os
+country = env['res.country'].search([('code', '=', os.environ['COUNTRY'])])
+if country and not env['ir.module.module'].search([('name', '=', 'account'), ('state', '=', 'installed')]):
+    country.currency_id.active = True
+    env.company.write({'country_id': country.id, 'currency_id': country.currency_id.id})
+    env.cr.commit()
+PYTHON
+    [ "$(sql "select code from res_country where code = '$COUNTRY'")" = "$COUNTRY" ] ||
+        { echo "ERROR: unknown COUNTRY in .env: $COUNTRY. Egypt is EG, Saudi Arabia is SA." >&2; exit 1; }
+}
+
 # أودو يتجاهل اسم الـ Module الخطأ ويكمل، فنتأكد بأنفسنا.
 check_modules() {
     local name
@@ -29,6 +44,8 @@ check_modules() {
 }
 
 [[ "$MODULES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || { echo "ERROR: MODULES in .env must look like: wholesale_pos" >&2; exit 1; }
+
+[[ "$COUNTRY" =~ ^[A-Z]{2}$ ]] || { echo "ERROR: COUNTRY in .env must be two capital letters, like EG" >&2; exit 1; }
 
 # التحديث الفوري والطباعة يحتاجان عملية منفصلة، ولا تعمل مع 0.
 [[ "$WORKERS" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: WORKERS in .env must be 1 or more" >&2; exit 1; }
@@ -47,6 +64,8 @@ case "${1:-start}" in
             exit 1
         fi
         echo "Installing $MODULES. This takes a few minutes..."
+        odoo_once -i base --load-language=ar_001
+        set_country
         odoo_once -i "$MODULES,auth_password_policy" --load-language=ar_001
         check_modules
         configure

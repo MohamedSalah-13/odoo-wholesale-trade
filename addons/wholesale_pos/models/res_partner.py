@@ -1,6 +1,8 @@
 from collections import defaultdict
 
 from odoo import api, fields, models
+from odoo.exceptions import AccessError
+from odoo.osv import expression
 
 
 class ResPartner(models.Model):
@@ -35,36 +37,47 @@ class ResPartner(models.Model):
         for customer in customers:
             customer.credit_to_invoice += on_account[customer.id]
 
-    def get_pos_credit_problem(self, on_account, config_id, settled=(), order_uuid=False):
+    def get_pos_credit_problem(self, on_account, config_id, settled=()):
         """تستدعيها شاشة الكاشير قبل الدفع. تعيد نص المشكلة أو False.
 
         on_account: المدفوع على حساب العميل.
-        settled: أزواج (رقم أمر البيع، قيمة سطوره في طلب الكاشير) لو الكاشير يحصّل أوامر بيع.
+        settled: سطور أوامر البيع التي يحصّلها الكاشير، كل سطر:
+            (رقم الأمر، رقم سطره أو False للعربون، الكمية، القيمة بالضريبة).
         """
-        self.ensure_one()
+        if not self.env.user.has_group('point_of_sale.group_pos_user'):
+            raise AccessError('هذه الخاصية للكاشير فقط.')
         self.check_access('read')
+        return self._get_pos_credit_problem(on_account, config_id, settled)
+
+    def _get_pos_credit_problem(self, on_account, config_id, settled=()):
         config = self.env['pos.config'].browse(config_id)
         company, today = config.company_id, fields.Date.context_today(self)
+        pos_lines = defaultdict(list)
+        for order_id, *values in settled:
+            pos_lines[order_id].append(values)
 
-        def to_company_currency(amount):
-            return config.currency_id._convert(amount, company.currency_id, company, today)
-
-        settled = dict(settled)
+        # كل عميل يُفحص بدينه: عرض السعر يصبح دينًا على صاحب فاتورته، ولو اختار الكاشير عميلًا آخر.
+        new_debt = defaultdict(float)
+        new_debt[self.commercial_partner_id] = config.currency_id._convert(on_account, company.currency_id, company, today)
         # sudo: الكاشير لا يرى أوامر بيع زملائه، والنتيجة رسالة فقط.
-        sale_orders = self.env['sale.order'].sudo().browse(settled).exists().filtered(
-            lambda order: order.company_id == company
-            and order.partner_invoice_id.commercial_partner_id == self.commercial_partner_id)
-        new_debt = to_company_currency(on_account)
-        for order in sale_orders:
-            paid_now = to_company_currency(settled[order.id])
-            if order.state == 'sale':
-                # قيمته محسوبة على العميل بالفعل، فلا نحسبها مرتين. وما حُفظ من سطور الطلب
-                # الحالي خصمه أودو من قبل.
-                saved = order.pos_order_line_ids.filtered(lambda line: line.order_id.uuid == order_uuid)
-                new_debt -= paid_now - to_company_currency(sum(saved.mapped('price_subtotal_incl')))
-            elif order.state in ('draft', 'sent'):
-                # سيتأكد عند الدفع، والباقي منه يصبح دينًا.
-                new_debt += max(order._get_total_in_company_currency() - paid_now, 0)
-        if company.currency_id.compare_amounts(new_debt, 0) <= 0:
-            return False
-        return self._get_credit_limit_problem(company, new_debt)
+        for order in self.env['sale.order'].sudo().browse(pos_lines).exists().filtered(
+                lambda order: order.company_id == company):
+            customer = order.partner_invoice_id.commercial_partner_id.with_env(self.env)
+            cleared = order._get_debt_cleared_in_pos(pos_lines[order.id])
+            if order.state in ('draft', 'sent'):
+                debt = order._get_open_debt() - cleared       # سيتأكد كله بعد الدفع
+            elif order.state == 'sale':
+                debt = -cleared                               # محسوب عليه بالفعل، فلا نحسبه مرتين
+            else:
+                continue
+            new_debt[customer] += order.currency_id._convert(debt, company.currency_id, company, today)
+        problems = [
+            customer._get_credit_limit_problem(company, amount) for customer, amount in new_debt.items()
+            if customer and company.currency_id.compare_amounts(amount, 0) > 0]
+        return '\n'.join(filter(None, problems)) or False
+
+    @api.model
+    def _get_open_orders_domain(self):
+        # عربون خُصم من الحساب ثم رُدّ للعميل في الكاشير: عليه من جديد، مع أن أودو يعتبر الأمر منتهيًا.
+        return expression.OR([super()._get_open_orders_domain(), [('order_line', 'any', [
+            ('is_downpayment', '=', True), ('pos_order_line_ids.refund_orderline_ids', '!=', False)])]])

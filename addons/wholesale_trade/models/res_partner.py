@@ -1,4 +1,5 @@
 from odoo import api, fields, models
+from odoo.osv import expression
 from odoo.tools.misc import formatLang
 
 PRICE_TIERS = [
@@ -19,31 +20,32 @@ class ResPartner(models.Model):
         return super()._commercial_fields() + ['price_tier']
 
     def _compute_credit_to_invoice(self):
-        """أودو يعتبر البضاعة المرتجعة "طلبًا لم يُفوتر بعد"، فيظل المرتجع محسوبًا على حد العميل.
-        نخصم هنا الكميات التي صدر لها مرتجع، فيصبح الرصيد هو ما على العميل فعلًا.
+        """ما على العميل ولم يصل للحسابات بعد. أودو يحسبه خطأ لو رجعت بضاعة أو صدرت فاتورة عربون
+        أو مر الطلب على الكاشير، فنستبدل ما حسبه بالدين الحقيقي لكل طلب.
         """
         super()._compute_credit_to_invoice()
-        partners = self.filtered('credit_to_invoice')
-        if not partners:
-            return
         company = self.env.company
-        # نفس شروط أودو الأصلية، مع قصرها على الطلبات التي لها مرتجع مُرحَّل.
-        orders = self.env['sale.order'].search([
-            ('company_id', '=', company.id),
-            ('state', '=', 'sale'),
-            ('partner_invoice_id.commercial_partner_id', 'in', partners.ids),
-            ('order_line', 'any', [
-                '|', ('untaxed_amount_to_invoice', '>', 0),
-                     ('invoice_status', '=', 'no'),
-            ]),
-            ('order_line.invoice_lines', 'any', [
-                ('move_type', '=', 'out_refund'), ('parent_state', '=', 'posted'),
-            ]),
-        ])
-        for order in orders:
-            returned = sum(line._get_returned_amount_to_invoice() for line in order.order_line)
-            order.partner_invoice_id.commercial_partner_id.credit_to_invoice -= order.currency_id._convert(
-                returned, company.currency_id, company, fields.Date.context_today(self))
+        partners = self.commercial_partner_id & self
+        if not partners or not company.account_use_credit_limit:
+            return
+        partners.credit_to_invoice = 0
+        # sudo: الدين واحد لكل من يقرؤه، حتى لو لا يرى كل أوامر البيع.
+        for order in self.env['sale.order'].sudo().search(expression.AND([
+            [('company_id', '=', company.id), ('state', '=', 'sale'),
+             ('partner_invoice_id.commercial_partner_id', 'in', partners.ids)],
+            self._get_open_orders_domain(),
+        ])):
+            customer = order.partner_invoice_id.commercial_partner_id.with_env(self.env)
+            customer.credit_to_invoice += order.currency_id._convert(
+                order._get_open_debt(), company.currency_id, company, fields.Date.context_today(self))
+
+    @api.model
+    def _get_open_orders_domain(self):
+        """الأوامر التي قد يبقى منها دين. الباقي انتهى، فلا نقرأ تاريخ العميل كله في كل مرة."""
+        return ['|', '|', ('invoice_status', '!=', 'invoiced'),
+                # أودو يعتبر المسودة فاتورة، وهي لم تصل للحسابات.
+                ('order_line.invoice_lines.parent_state', '=', 'draft'),
+                ('order_line', 'any', ['|', ('untaxed_amount_to_invoice', '>', 0), ('invoice_status', '=', 'no')])]
 
     def _get_credit_limit_problem(self, company, amount, already_checked=0.0):
         """يعيد نص المشكلة لو بيع بقيمة amount سيتجاوز حد الائتمان، وإلا False.

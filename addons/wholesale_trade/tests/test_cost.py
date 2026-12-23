@@ -1,4 +1,3 @@
-from odoo import fields
 from odoo.exceptions import UserError
 from odoo.tests import tagged
 
@@ -31,12 +30,7 @@ class TestCost(WholesaleCommon):
 
     def test_supplier_bill_with_another_price(self):
         """المورد يفوتر بسعر غير سعر أمر الشراء بعد استلام البضاعة."""
-        purchase = self._buy(10, 70)
-        purchase.action_create_invoice()
-        bill = purchase.invoice_ids
-        bill.invoice_date = fields.Date.today()
-        bill.invoice_line_ids.price_unit = 95
-        bill.action_post()
+        self._supplier_bill(self._buy(10, 70), price=95)
         self.assertEqual(self.product.standard_price, 95)
 
     def test_selling_before_receiving(self):

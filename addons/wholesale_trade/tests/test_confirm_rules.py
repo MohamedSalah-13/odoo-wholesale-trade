@@ -23,6 +23,22 @@ class TestConfirmRules(WholesaleCommon):
         with self.assertRaisesRegex(UserError, 'أقل من التكلفة'):
             order.action_confirm()
 
+    def test_discount_on_the_whole_order(self):
+        """زر "خصم" يضيف سطرًا بالسالب. 2% = 78.40 للقطعة فيمر، و15% = 68 فيُمنع باسم الصنف نفسه."""
+        for percent, allowed in ((0.02, True), (0.15, False)):
+            with self.subTest(percent=percent):
+                order = self._order(self.wholesale, qty=10)
+                self.env['sale.order.discount'].create({
+                    'sale_order_id': order.id, 'discount_type': 'so_discount', 'discount_percentage': percent,
+                }).action_apply_discount()
+                self.assertEqual(order.amount_untaxed, 800 * (1 - percent))
+                if allowed:
+                    order.action_confirm()
+                    self.assertEqual(order.state, 'sale')
+                else:
+                    with self.assertRaisesRegex(UserError, 'أقل من التكلفة: %s\n' % self.product.name):
+                        order.action_confirm()
+
     def test_below_cost_with_dozen(self):
         order = self._order(self.retail, product_uom=self.dozen.id, price_unit=839)
         with self.assertRaisesRegex(UserError, 'أقل من التكلفة'):
@@ -52,11 +68,6 @@ class TestConfirmRules(WholesaleCommon):
         self._pay(invoice, 200)
         second.action_confirm()
         self.assertEqual(second.state, 'sale')
-
-    def _refund(self, invoice, qty):
-        refund = invoice._reverse_moves([{'invoice_date': invoice.invoice_date}])
-        refund.invoice_line_ids.quantity = qty
-        refund.action_post()
 
     def test_returned_goods_free_the_limit(self):
         self.wholesale.credit_limit = 1000
@@ -88,6 +99,38 @@ class TestConfirmRules(WholesaleCommon):
         self._invoice(order)
         self.wholesale.invalidate_recordset()
         self.assertEqual((self.wholesale.credit, self.wholesale.credit_to_invoice), (800, 0))
+
+    def test_paid_deposit_frees_the_limit(self):
+        self.wholesale.credit_limit = 1000
+        first = self._order(self.wholesale, qty=10)       # 800
+        first.action_confirm()
+        self._pay(self._deposit(first, 50))               # دفع 400، فعليه 400
+        self.assertEqual(self._due(self.wholesale), (0, 400))
+        second = self._order(self.wholesale, qty=7)       # 560، والإجمالي 960
+        second.action_confirm()
+        self.assertEqual(second.state, 'sale')
+
+    def test_deposit_with_partial_invoices(self):
+        """عربون 80 لم يُدفع، ثم فاتورة 6 قطع: مرة بدون خصم العربون، ومرة بعد خصمه."""
+        for final, due in ((False, (560, 240)), (True, (480, 320))):
+            with self.subTest(final=final):
+                customer = self.env['res.partner'].create({'name': 'عميل عربون', 'price_tier': 'wholesale'})
+                order = self._order(customer, qty=10)
+                order.action_confirm()
+                self._deposit(order, 10)
+                self.assertEqual(self._due(customer), (80, 720))
+                invoice = order.sudo()._create_invoices(final=final)
+                invoice.invoice_line_ids.filtered(lambda line: line.quantity > 0).quantity = 6
+                invoice.action_post()
+                self.assertEqual(self._due(customer), due)
+
+    def test_returned_deposit_is_owed_again(self):
+        """رجّعنا العربون للعميل: يعود الطلب كله عليه."""
+        order = self._order(self.wholesale, qty=10)
+        order.action_confirm()
+        deposit = self._deposit(order, 50)
+        self._refund(deposit, 1)
+        self.assertEqual(self._due(self.wholesale), (0, 800))
 
     def test_confirming_many_orders_together(self):
         self.wholesale.credit_limit = 1000

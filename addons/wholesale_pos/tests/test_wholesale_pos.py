@@ -1,67 +1,12 @@
-from uuid import uuid4
-
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 from odoo.fields import Command
 from odoo.tests import new_test_user, tagged
 
-from odoo.addons.wholesale_trade.tests.common import WholesaleCommon
+from .common import WholesalePosCommon
 
 
 @tagged('post_install', '-at_install')
-class TestWholesalePos(WholesaleCommon):
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.cashier = new_test_user(
-            cls.env, login='trade_cashier', groups='base.group_user,point_of_sale.group_pos_user')
-        journal, methods = cls.env['pos.config']._create_journal_and_payment_methods()
-        cls.config = cls.env['pos.config'].create({
-            'name': 'كاشير الاختبار', 'journal_id': journal.id, 'payment_method_ids': [Command.set(methods)]})
-        cls.cash = cls.config.payment_method_ids.filtered('is_cash_count')[:1]
-        cls.on_account = cls.config.payment_method_ids.filtered(lambda method: method.type == 'pay_later')[:1]
-        cls.product.available_in_pos = True
-        cls.config.open_ui()
-        cls.session = cls.config.current_session_id
-        cls.session.set_opening_control(0, '')
-
-    def _sell(self, partner, qty, method, price=80, invoice=False, sale_order=None):
-        """يرسل طلبًا للسيرفر بالشكل نفسه الذي ترسله شاشة الكاشير."""
-        total = qty * price
-        result = self.env['pos.order'].with_user(self.cashier).sync_from_ui([{
-            'uuid': str(uuid4()), 'name': 'Order %s' % uuid4(), 'state': 'paid',
-            'session_id': self.session.id, 'user_id': self.cashier.id, 'partner_id': partner.id,
-            'to_invoice': invoice, 'sequence_number': 1, 'last_order_preparation_change': '{}',
-            'amount_total': total, 'amount_paid': total, 'amount_tax': 0, 'amount_return': 0,
-            'lines': [Command.create({
-                'product_id': self.product.id, 'qty': qty, 'price_unit': price, 'discount': 0,
-                'price_subtotal': total, 'price_subtotal_incl': total, 'tax_ids': [Command.clear()],
-                'uuid': str(uuid4()),
-                'sale_order_origin_id': sale_order and sale_order.id,
-                'sale_order_line_id': sale_order and sale_order.order_line.id})],
-            'payment_ids': [Command.create({'payment_method_id': method.id, 'amount': total})],
-        }])
-        order = self.env['pos.order'].browse(result['pos.order'][0]['id'])
-        self.assertIn(order.state, ('paid', 'invoiced'))
-        self.wholesale.invalidate_recordset()
-        return order
-
-    def _due(self):
-        self.wholesale.invalidate_recordset()
-        return self.wholesale.credit + self.wholesale.credit_to_invoice
-
-    def _close_session(self):
-        cash = sum(self.session.order_ids.payment_ids.filtered(
-            lambda payment: payment.payment_method_id == self.cash).mapped('amount'))
-        self.session.post_closing_cash_details(cash)
-        self.session.close_session_from_ui()
-        self.assertEqual(self.session.state, 'closed')
-
-    def _problem(self, amount):
-        return self.wholesale.with_user(self.cashier).get_pos_credit_problem(amount, self.config.id)
-
-    def _notes(self, order):
-        return order.message_ids.filtered(lambda message: 'تم البيع من الكاشير رغم' in (message.body or ''))
+class TestWholesalePos(WholesalePosCommon):
 
     def test_prices_are_sent_to_the_screen(self):
         data = self.session.with_user(self.cashier).load_data([])
@@ -73,18 +18,18 @@ class TestWholesalePos(WholesaleCommon):
         self.wholesale.credit_limit = 1000
         self._sell(self.wholesale, 10, self.on_account)       # 800 آجل
         self._sell(self.wholesale, 5, self.cash)              # نقدي، لا يُحسب على العميل
-        self.assertEqual(self._due(), 800)
+        self.assertEqual(self._total_due(), 800)
         self.assertFalse(self._problem(200))
         self.assertIn('حد الائتمان', self._problem(201))
         self._close_session()
-        self.assertEqual(self._due(), 800, 'إغلاق الوردية لا يجب أن يضاعف الدين أو يخفيه')
+        self.assertEqual(self._total_due(), 800, 'إغلاق الوردية لا يجب أن يضاعف الدين أو يخفيه')
 
     def test_invoiced_on_account_is_counted_once(self):
         self.wholesale.credit_limit = 1000
         self._sell(self.wholesale, 10, self.on_account, invoice=True)
-        self.assertEqual(self._due(), 800)
+        self.assertEqual(self._total_due(), 800)
         self._close_session()
-        self.assertEqual(self._due(), 800)
+        self.assertEqual(self._total_due(), 800)
 
     def test_pos_debt_blocks_sales_order(self):
         """العميل نفسه يشتري من الكاشير ومن المندوب: الحد واحد."""
@@ -98,13 +43,12 @@ class TestWholesalePos(WholesaleCommon):
         self.wholesale.credit_limit = 1000
         order = self._order(self.wholesale, qty=10)
         order.action_confirm()
-        self.assertEqual(self._due(), 800)
-        partner = self.wholesale.with_user(self.cashier)
-        self.assertFalse(partner.get_pos_credit_problem(800, self.config.id, [(order.id, 800)]))
-        self.assertIn('حد الائتمان', partner.get_pos_credit_problem(1010, self.config.id, [(order.id, 800)]))
+        self.assertEqual(self._total_due(), 800)
+        self.assertFalse(self._problem(800, order, 10, 800))
+        self.assertIn('حد الائتمان', self._problem(1010, order, 10, 800))
         pos_order = self._sell(self.wholesale, 10, self.on_account, sale_order=order)
         self.assertFalse(self._notes(pos_order))
-        self.assertEqual(self._due(), 800)
+        self.assertEqual(self._total_due(), 800)
 
     def test_quotation_paid_in_cash_is_never_refused(self):
         # أودو نفسه يشترط صلاحية المبيعات على الكاشير الذي يحصّل عروض الأسعار.
@@ -114,14 +58,13 @@ class TestWholesalePos(WholesaleCommon):
         pos_order = self._sell(self.wholesale, 10, self.cash, sale_order=order)
         self.assertEqual(order.state, 'sale')
         self.assertFalse(self._notes(pos_order))
-        self.assertEqual(self._due(), 0)
+        self.assertEqual(self._total_due(), 0)
 
     def test_deposit_leaves_the_rest_as_debt(self):
         self.wholesale.credit_limit = 500
         order = self._order(self.wholesale, qty=10)
-        partner = self.wholesale.with_user(self.cashier)
-        self.assertIn('700', partner.get_pos_credit_problem(0, self.config.id, [(order.id, 100)]))
-        self.assertFalse(partner.get_pos_credit_problem(0, self.config.id, [(order.id, 300)]))
+        self.assertIn('700', self._problem(0, order, paid=100))
+        self.assertFalse(self._problem(0, order, paid=300))
 
     def test_salesman_cannot_fake_the_paid_mark(self):
         self.wholesale.credit_limit = 500
@@ -131,12 +74,131 @@ class TestWholesalePos(WholesaleCommon):
                 order.with_context(wholesale_paid_in_pos=fake).action_confirm()
 
     def test_approved_exceptions_are_logged(self):
+        self.cashier.email = False                            # كاشير بلا بريد: البيع لا يتوقف
         self.wholesale.credit_limit = 1000
         self.assertFalse(self._notes(self._sell(self.wholesale, 10, self.on_account)))
         over_limit = self._notes(self._sell(self.wholesale, 10, self.on_account))
         self.assertIn('حد الائتمان', over_limit.body)
         below_cost = self._notes(self._sell(self.wholesale, 1, self.cash, price=60))
         self.assertIn('أقل من التكلفة', below_cost.body)
+
+    def _below_cost(self, order, *pos_lines):
+        self.cashier.groups_id += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        return order.with_user(self.cashier).get_pos_below_cost_problem(pos_lines)
+
+    def test_quotation_below_cost_is_not_confirmed_by_a_deposit(self):
+        """عرض سعر بـ 60 (التكلفة 70)، والكاشير أخذ عليه عربونًا: العرض كله يتأكد بعد الدفع."""
+        order = self._order(self.wholesale, qty=10, price_unit=60)
+        self.assertEqual('أصناف سعرها أقل من التكلفة: زيت 1 لتر', self._below_cost(order))
+        self.assertIn('أقل من التكلفة', self._notes(self._pos_deposit(order, 100)).body)
+        self.assertEqual(order.state, 'sale')
+        fine = self._order(self.wholesale, qty=10)
+        self.assertFalse(self._below_cost(fine))
+        self.assertFalse(self._notes(self._pos_deposit(fine, 100)))
+
+    def test_quotation_with_a_discount_on_the_whole_order(self):
+        """خصم الطلب سطر مستقل: 15% = 68 للقطعة، أقل من التكلفة. و2% = 78.40."""
+        for percent, is_loss in ((0.15, True), (0.02, False)):
+            with self.subTest(percent=percent):
+                order = self._order(self.wholesale, qty=10)
+                self.env['sale.order.discount'].create({
+                    'sale_order_id': order.id, 'discount_type': 'so_discount', 'discount_percentage': percent,
+                }).action_apply_discount()
+                goods, discount = order.order_line.sorted('price_unit', reverse=True)
+                problem = self._below_cost(order, (goods.id, 10, 800), (discount.id, 1, discount.price_subtotal))
+                self.assertEqual(bool(problem), is_loss)
+                pos_order = self._sell_lines(self.wholesale, self.cash, [
+                    (goods.product_id, 10, 80, goods),
+                    (discount.product_id, 1, discount.price_unit, discount)], order)
+                self.assertEqual(bool(self._notes(pos_order)), is_loss)
+                self.assertEqual(order.state, 'sale')
+                self.assertEqual(self._total_due(), 0)
+
+    def test_cashier_cannot_go_below_the_approved_price(self):
+        """مدير المبيعات وافق على 60 (التكلفة 70). الكاشير يبيع بـ 60، ولا ينزل عنها."""
+        for uom, qty, order_price in ((self.unit, 12, 60), (self.dozen, 1, 720)):
+            with self.subTest(uom=uom.name):
+                order = self._order(self.wholesale, qty=qty, product_uom=uom.id, price_unit=order_price)
+                order.with_user(self.manager).action_confirm()
+                line = order.order_line
+                self.assertFalse(self._below_cost(order, (line.id, 12, 720)))
+                self.assertIn('أقل من التكلفة', self._below_cost(order, (line.id, 12, 708)))      # 59
+        self.assertFalse(self._notes(self._sell(self.wholesale, 6, self.cash, price=60, sale_order=order)))
+        self.assertIn('أقل من التكلفة', self._notes(
+            self._sell(self.wholesale, 6, self.cash, price=59, sale_order=order)).body)
+
+    def test_approved_loss_is_for_the_approved_quantity(self):
+        """المدير وافق على بيع 10 قطع بخسارة. القطعة رقم 11 لم يوافق عليها أحد."""
+        order = self._order(self.wholesale, qty=10, price_unit=60)
+        order.with_user(self.manager).action_confirm()
+        line = order.order_line.id
+        self.assertFalse(self._below_cost(order, (line, 10, 600)))
+        self.assertIn('أقل من التكلفة', self._below_cost(order, (line, 11, 660)))
+        self.assertIn('أقل من التكلفة', self._below_cost(order, (line, 10, 600), (line, 1, 60)))
+        self._sell(self.wholesale, 4, self.cash, price=60, sale_order=order)
+        self.assertFalse(self._below_cost(order, (line, 6, 360)))
+        self.assertIn('أقل من التكلفة', self._below_cost(order, (line, 7, 420)))
+
+    def test_lower_price_on_top_of_the_order_discount(self):
+        """10 قطع بـ 100 وخصم 200 على الطلب كله = 80 للقطعة. نزّل الكاشير السعر إلى 85: الصافي 65."""
+        order = self._order(self.wholesale, qty=10, price_unit=100)
+        self.env['sale.order.discount'].create({
+            'sale_order_id': order.id, 'discount_type': 'so_discount', 'discount_percentage': 0.2,
+        }).action_apply_discount()
+        goods, discount = order.order_line.sorted('price_unit', reverse=True)
+        for state in ('draft', 'sale'):
+            with self.subTest(state=state):
+                if state == 'sale':
+                    order.action_confirm()
+                self.assertFalse(self._below_cost(order, (goods.id, 10, 900), (discount.id, 1, -200)))       # 70
+                self.assertFalse(self._below_cost(order, (goods.id, 10, 850)))              # بدون سطر الخصم: 85
+                self.assertIn('أقل من التكلفة', self._below_cost(order, (goods.id, 10, 850), (discount.id, 1, -200)))
+
+    def test_every_loss_is_shown(self):
+        """الزيت خاسر في عرض السعر، والسكر نزّله الكاشير: المدير يجب أن يرى الاثنين."""
+        sugar = self._product('سكر')
+        order = self._order(self.wholesale, qty=10, price_unit=60)
+        order.order_line = [Command.create({'product_id': sugar.id, 'product_uom_qty': 10})]
+        oil_line, sugar_line = order.order_line
+        problem = self._below_cost(order, (oil_line.id, 10, 600), (sugar_line.id, 10, 500))
+        self.assertEqual(problem, 'أصناف سعرها أقل من التكلفة: زيت 1 لتر، سكر')
+
+    def test_portal_customer_cannot_discover_the_cost(self):
+        order = self._order(self.wholesale, qty=10)
+        customer = new_test_user(self.env, login='trade_portal', groups='base.group_portal')
+        customer.partner_id.parent_id = self.wholesale
+        order.message_subscribe(customer.partner_id.ids)
+        order.action_confirm()
+        self.assertTrue(order.with_user(customer).name)
+        with self.assertRaises(AccessError):
+            order.with_user(customer).get_pos_below_cost_problem([(order.order_line.id, 1, 75)])
+        with self.assertRaises(AccessError):
+            self.wholesale.with_user(customer).get_pos_credit_problem(1, self.config.id)
+
+    def test_quotation_is_checked_on_its_own_customer(self):
+        """عرض سعر 800 لعميل حده 500. الكاشير أخذ عربونًا ثم حذف العميل أو اختار غيره: الدين على صاحب العرض."""
+        self.wholesale.credit_limit = 500
+        order = self._order(self.wholesale, qty=10)
+        for partner in (self.retail, self.env['res.partner']):
+            self.assertIn('عميل جملة', self._problem(0, order, paid=100, partner=partner))
+            self.assertFalse(self._problem(0, order, paid=300, partner=partner))
+        self.assertIn('عميل جملة', self._notes(self._pos_deposit(order, 100, partner=self.retail)).body)
+        self.assertEqual(self._total_due(), 700)
+
+    def test_order_of_another_customer_on_account(self):
+        """أمر بيع لعميل الجملة، وأخذه عميل آخر على حسابه: دين جديد كامل على من أخذه."""
+        self.retail.credit_limit = 500
+        order = self._order(self.wholesale, qty=10)
+        order.action_confirm()
+        self.assertIn('عميل قطاعي', self._problem(800, order, 10, 800, partner=self.retail))
+        self.assertFalse(self._problem(800, order, 10, 800))
+
+    def test_confirmed_order_sold_below_cost(self):
+        """الأمر مؤكد بـ 80، والكاشير نزّل السعر إلى 65: لم يوافق أحد على ذلك."""
+        order = self._order(self.wholesale, qty=10)
+        order.action_confirm()
+        self.assertFalse(self._below_cost(order, (order.order_line.id, 10, 700)))
+        self.assertIn('أقل من التكلفة', self._below_cost(order, (order.order_line.id, 10, 650)))
 
     def test_cost_after_a_purchase_reaches_the_checkout(self):
         self._buy(10, 90)

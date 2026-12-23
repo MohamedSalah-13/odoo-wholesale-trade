@@ -30,29 +30,68 @@ class SaleOrderLine(models.Model):
             date=self._get_order_date(),
         )[self.product_id.id]
 
-    def _get_returned_amount_to_invoice(self):
-        """الجزء من "المتبقي للفوترة" الذي سببه مرتجع، وليس بضاعة ستُفوتر لاحقًا."""
+    def _get_open_amount(self):
+        """قيمة ما لم يُفوتر من السطر بالضريبة. العربون بالسالب، لأنه يُخصم من باقي الطلب.
+        amount_invoiced لسطر العربون = فواتيره ناقص مرتجعاته وما خُصم منه في الفواتير التالية.
+        """
         self.ensure_one()
+        if self.is_downpayment:
+            return -self.amount_invoiced
         if not self.product_uom_qty:
             return 0.0
-        refund_lines = self.invoice_lines.filtered(
-            lambda line: line.move_type == 'out_refund' and line.parent_state == 'posted')
-        returned_qty = sum(
-            line.product_uom_id._compute_quantity(line.quantity, self.product_uom) for line in refund_lines)
-        remaining_qty = max(self.product_uom_qty - self.qty_invoiced_posted, 0.0)
-        return min(returned_qty, remaining_qty) * self.price_total / self.product_uom_qty
+        return self._get_open_qty() * self.price_total / self.product_uom_qty
 
-    def _is_below_cost(self):
-        """يقارن السعر بعد الخصم وقبل الضريبة بتكلفة الصنف، بنفس الوحدة والعملة."""
+    def _get_open_qty(self):
+        """الكمية التي ستُفوتر لاحقًا. سالبة لو السطر نفسه بالسالب، أي بضاعة يأخذها منه المحل بدلًا."""
         self.ensure_one()
-        if self.display_type or self.is_downpayment or not self.product_id or self.product_uom_qty <= 0:
+        expected = self.product_uom_qty
+        moves = self.move_ids.filtered(lambda move: move.state != 'cancel')
+        if self.product_id.invoice_policy == 'delivery' and moves and all(move.state == 'done' for move in moves):
+            # يُفوتر ما سُلّم فقط، والتسليم انتهى. qty_delivered مطروح منها المرتجع، و_get_done_qty لا.
+            expected = self.qty_delivered + self._get_returned_qty()
+        remaining = expected - self._get_done_qty()
+        return remaining if self._is_same_direction(remaining) else 0.0
+
+    def _get_done_qty(self):
+        """الكمية التي فُوترت فعلًا. المرتجع لا ينقصها، لأن ما رجع لن يُفوتر مرة أخرى،
+        مع أن أودو يعيده إلى "المتبقي للفوترة". أما تصحيح الفاتورة فينقصها، لأن بديلها سيصدر.
+        """
+        return sum(
+            qty for qty, is_correction in self._get_posted_quantities()
+            if is_correction or self._is_same_direction(qty))
+
+    def _get_returned_qty(self):
+        """ما رجع إلى المخزن وصدر به إشعار دائن أيضًا."""
+        credited = -sum(
+            qty for qty, is_correction in self._get_posted_quantities()
+            if not is_correction and not self._is_same_direction(qty))
+        came_back = sum(
+            move.product_uom._compute_quantity(move.quantity, self.product_uom)
+            for move in self._get_outgoing_incoming_moves()[1] if move.state == 'done')
+        return min(credited, came_back)
+
+    def _get_posted_quantities(self):
+        """(الكمية، هل السطر تصحيح لفاتورة) لكل سطر في فاتورة مرحّلة.
+        الإشارة من نوع المستند: أودو يحوّل الفاتورة السالبة إلى إشعار دائن ويعكس الكمية.
+        """
+        return [
+            (-line.move_id.direction_sign * line.product_uom_id._compute_quantity(line.quantity, self.product_uom),
+             line.move_id.is_correction)
+            for line in self.invoice_lines if line.parent_state == 'posted']
+
+    def _is_same_direction(self, qty):
+        return qty * self.product_uom_qty > 0
+
+    def _is_below_cost(self, share=1.0):
+        """يقارن السعر بعد الخصم وقبل الضريبة بتكلفة الصنف. share: انظر _get_discount_share."""
+        self.ensure_one()
+        if not self.product_id or self.product_uom_qty <= 0:
             return False
-        order = self.order_id
-        cost = self.product_id._price_compute(
-            'standard_price',
-            uom=self.product_uom,
-            currency=order.currency_id,
-            company=order.company_id,
-            date=self._get_order_date(),
-        )[self.product_id.id]
-        return order.currency_id.compare_amounts(self.price_reduce_taxexcl, cost) < 0
+        return self.currency_id.compare_amounts(
+            self.price_reduce_taxexcl * share, self._get_unit_cost(self.product_uom)) < 0
+
+    def _get_unit_cost(self, uom):
+        """تكلفة وحدة من الصنف (قطعة أو كرتونة) بعملة الطلب."""
+        return self.product_id._price_compute(
+            'standard_price', uom=uom, currency=self.currency_id, company=self.company_id,
+            date=self._get_order_date())[self.product_id.id]

@@ -43,7 +43,8 @@ class SaleOrder(models.Model):
             if not problems:
                 continue
             if is_manager:
-                order.message_post(
+                # _message_log وليس message_post: الثانية ترفض المستخدم الذي ليس له بريد.
+                order._message_log(
                     body=Markup('<br/>').join(['تم التأكيد بصلاحية المدير رغم التالي:', *problems]))
             elif self.env.user._is_internal():
                 raise UserError('\n'.join([
@@ -53,13 +54,35 @@ class SaleOrder(models.Model):
                 raise UserError('لا يمكن تأكيد الطلب الآن. برجاء التواصل مع مندوب المبيعات.')
 
     def _get_below_cost_problem(self):
-        lines = self.order_line.filtered(lambda line: line._is_below_cost())
+        lines = self._get_below_cost_lines()
         return lines and 'أصناف سعرها أقل من التكلفة: %s' % '، '.join(lines.product_id.mapped('display_name'))
+
+    def _get_below_cost_lines(self):
+        self.ensure_one()
+        share = self._get_discount_share()
+        return self._get_goods_lines().filtered(lambda line: line._is_below_cost(share))
+
+    def _get_goods_lines(self):
+        return self.order_line.filtered(
+            lambda line: not line.display_type and not line.is_downpayment and not line._is_discount_line())
+
+    def _get_discount_share(self):
+        """ما يبقى من السعر بعد الخصم على الطلب كله. مثال: خصم 2% = 0.98.
+        أودو يكتب هذا الخصم في سطر مستقل بالسالب، فنوزعه على الأصناف قبل المقارنة بالتكلفة.
+        """
+        discounts = self.order_line.filtered(lambda line: line._is_discount_line())
+        goods_total = sum(self._get_goods_lines().mapped('price_subtotal'))
+        return 1 + sum(discounts.mapped('price_subtotal')) / goods_total if goods_total else 1
 
     def _get_credit_limit_problem(self, already_checked=0.0):
         self.ensure_one()
         return self.partner_invoice_id._get_credit_limit_problem(
             self.company_id, self._get_total_in_company_currency(), already_checked)
+
+    def _get_open_debt(self):
+        """ما على العميل من هذا الطلب ولم يصل للحسابات بعد."""
+        self.ensure_one()
+        return max(sum(line._get_open_amount() for line in self.order_line), 0.0)
 
     def _get_total_in_company_currency(self):
         self.ensure_one()
