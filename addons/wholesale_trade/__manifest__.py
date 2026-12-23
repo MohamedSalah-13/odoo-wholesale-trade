@@ -1,11 +1,12 @@
 {
     'name': 'تجارة الجملة والتوزيع',
     'summary': 'أسعار قطاعي ونص جملة وجملة، حد ائتمان ملزم، منع البيع تحت التكلفة، كشف حساب عميل',
-    'version': '1.0.0',
+    'version': '1.1.0',
     'category': 'Sales',
     'license': 'LGPL-3',
     # المشتريات والمخازن والمبيعات جاهزة في أودو. نحن نضيف فوقها فقط.
-    'depends': ['sale_management', 'purchase', 'stock', 'contacts'],
+    # sale_stock و purchase_stock يربطانها ببعض، ومعهما stock_account الذي يحسب تكلفة الصنف.
+    'depends': ['sale_management', 'sale_stock', 'purchase_stock', 'contacts'],
     'data': [
         'security/ir.model.access.csv',
         'data/settings_data.xml',

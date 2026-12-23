@@ -7,6 +7,10 @@
             <field name="account_use_credit_limit" eval="True"/>
         </record>
 
+        <!-- متوسط التكلفة: كل استلام من مورد يحدّث تكلفة الصنف، فيقارن منع البيع تحت التكلفة بأسعار الشراء الفعلية.
+             الافتراضي في أودو "السعر القياسي"، وهو رقم ثابت لا يتغير مع الشراء. -->
+        <function model="ir.default" name="set" eval="('product.category', 'property_cost_method', 'average')"/>
+
         <record id="base.group_user" model="res.groups">
             <field name="implied_ids" eval="[
                 (4, ref('uom.group_uom')),

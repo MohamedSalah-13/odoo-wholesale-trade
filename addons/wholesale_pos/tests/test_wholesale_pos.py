@@ -138,6 +138,13 @@ class TestWholesalePos(WholesaleCommon):
         below_cost = self._notes(self._sell(self.wholesale, 1, self.cash, price=60))
         self.assertIn('أقل من التكلفة', below_cost.body)
 
+    def test_cost_after_a_purchase_reaches_the_checkout(self):
+        self._buy(10, 90)
+        data = self.session.with_user(self.cashier).load_data([])
+        product = next(p for p in data['product.product']['data'] if p['id'] == self.product.id)
+        self.assertEqual(product['standard_price'], 90)
+        self.assertIn('أقل من التكلفة', self._notes(self._sell(self.wholesale, 1, self.cash)).body)
+
     def test_statement_shows_pos_sales(self):
         self._sell(self.wholesale, 10, self.on_account)
         self._close_session()

@@ -31,6 +31,25 @@ class WholesaleCommon(TransactionCase):
                 'product_id': self.product.id, 'product_uom_qty': qty, **line_vals})],
         })
 
+    def _buy(self, qty, price, uom=None):
+        """أمر شراء مؤكد ومستلم في المخزن."""
+        purchase = self.env['purchase.order'].create({
+            'partner_id': self.env['res.partner'].create({'name': 'مورد'}).id,
+            'order_line': [Command.create({
+                'product_id': self.product.id, 'product_qty': qty, 'price_unit': price,
+                'product_uom': (uom or self.unit).id, 'taxes_id': [Command.clear()]})],
+        })
+        purchase.button_confirm()
+        self._validate(purchase.picking_ids)
+        return purchase
+
+    def _validate(self, picking):
+        for move in picking.move_ids:
+            move.quantity = move.product_uom_qty
+        picking.move_ids.picked = True
+        picking.button_validate()
+        self.assertEqual(picking.state, 'done')
+
     def _invoice(self, order):
         invoice = order.sudo()._create_invoices()
         invoice.action_post()
