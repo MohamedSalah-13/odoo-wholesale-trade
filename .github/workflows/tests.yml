@@ -1,0 +1,32 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  odoo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {module: wholesale_trade, tags: /wholesale_trade}
+          # The checkout changes how customer debt is computed, so the base tests run again with it.
+          - {module: wholesale_pos, tags: '/wholesale_trade,/wholesale_pos'}
+    name: ${{ matrix.module }} on Odoo 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ${{ matrix.module }} and run its tests
+        run: |
+          set -o pipefail
+          docker compose run --rm -T odoo \
+            odoo -d ci -i ${{ matrix.module }} --without-demo=all \
+            --test-tags ${{ matrix.tags }} --stop-after-init 2>&1 | tee odoo.log
+          # Odoo exits with 0 even when the tag matches no test at all.
+          grep -qE 'of [1-9][0-9]* tests' odoo.log
