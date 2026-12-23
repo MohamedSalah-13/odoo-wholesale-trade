@@ -1,0 +1,40 @@
+# الباب الوحيد للبرنامج من الخارج. Caddy يصدر شهادة HTTPS ويجددها، ويحوّل http إلى https.
+{
+	admin off
+	# الدخول برقم IP: المتصفح لا يرسل اسمًا، فنحدد الشهادة هنا.
+	default_sni {$DOMAIN}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# طبقة ثانية فوق list_db = False
+	@database path /web/database /web/database/* /xmlrpc/db /xmlrpc/2/db
+	respond @database 404
+
+	request_body {
+		max_size 128MB
+	}
+
+	# التحديث الفوري (شاشة الكاشير والإشعارات) على بورت منفصل.
+	reverse_proxy /websocket odoo:8072
+
+	reverse_proxy odoo:8069 {
+		# أودو لا يضع Secure على كوكي الدخول، فنضيفه هنا.
+		header_down Set-Cookie ^(.*)$ "$1; Secure"
+	}
+
+	handle_errors 502 503 504 {
+		header Content-Type "text/html; charset=utf-8"
+		header Retry-After "30"
+		respond `<!doctype html><html lang="ar" dir="rtl"><meta http-equiv="refresh" content="30"><title>لحظات</title><body style="font-family:sans-serif;text-align:center;margin-top:20vh"><h2>البرنامج بيشتغل</h2><p>استنى دقيقة، والصفحة هتفتح لوحدها.</p></body></html>` {err.status_code}
+	}
+}

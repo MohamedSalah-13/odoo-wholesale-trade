@@ -1,0 +1,159 @@
+# نسخة التشغيل عند العميل. للتجربة على جهازك استخدم docker-compose.yml الموجود في المجلد الرئيسي.
+# الخطوات كاملة في README.md بجانب هذا الملف.
+name: wholesale
+
+x-base: &base
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-odoo: &odoo
+  <<: *base
+  image: odoo:18
+  init: true
+  entrypoint: ["bash", "/deploy/odoo.sh"]
+  depends_on:
+    db: { condition: service_healthy }
+  environment:
+    DOMAIN: ${DOMAIN:?اكتب عنوان البرنامج في ملف .env}
+    MODULES: ${MODULES:-wholesale_pos}
+    TIMEZONE: ${TIMEZONE:-Africa/Cairo}
+    WORKERS: ${WORKERS:-2}
+    PGPASSFILE: /secrets/pgpass
+    LC_ALL: C.UTF-8
+  volumes:
+    - odoo-data:/var/lib/odoo
+    - odoo-secrets:/secrets:ro
+    - ../addons:/mnt/extra-addons:ro
+    - ./odoo.conf:/deploy/odoo.conf:ro
+    - ./scripts/odoo.sh:/deploy/odoo.sh:ro
+    - ./scripts/configure.py:/deploy/configure.py:ro
+  cap_drop: [ALL]
+  networks: [internal, public]
+
+x-backup: &backup
+  <<: *base
+  image: postgres:16
+  init: true
+  entrypoint: ["bash", "/deploy/backup.sh"]
+  depends_on:
+    db: { condition: service_healthy }
+  environment:
+    TZ: ${TIMEZONE:-Africa/Cairo}
+    BACKUP_HOUR: ${BACKUP_HOUR:-3}
+    BACKUP_KEEP: ${BACKUP_KEEP:-14}
+  networks: [internal]
+
+services:
+  # يعمل ثانية واحدة قبل الباقي ثم يقف: كلمات مرور عشوائية للقاعدة، وصلاحية مجلد ملفات أودو.
+  prepare:
+    <<: *base
+    image: odoo:18
+    user: root
+    restart: "no"
+    network_mode: none
+    entrypoint: ["bash", "/deploy/prepare.sh"]
+    volumes:
+      - db-secrets:/secrets/db
+      - odoo-secrets:/secrets/odoo
+      - odoo-data:/var/lib/odoo
+      - ./scripts/prepare.sh:/deploy/prepare.sh:ro
+
+  db:
+    <<: *base
+    image: postgres:16
+    depends_on:
+      prepare: { condition: service_completed_successfully }
+    environment:
+      POSTGRES_PASSWORD_FILE: /secrets/admin_password
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - db-secrets:/secrets:ro
+      - ./scripts/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    stop_grace_period: 1m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [internal]
+
+  odoo:
+    <<: *odoo
+    command: ["start"]
+    stop_grace_period: 1m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null 'http://127.0.0.1:8069/web/health?db_server_status=1'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 2m
+
+  caddy:
+    <<: *base
+    image: caddy:2
+    environment:
+      DOMAIN: ${DOMAIN:?اكتب عنوان البرنامج في ملف .env}
+    # البورتات الوحيدة المفتوحة على الجهاز.
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    networks: [public]
+
+  # النسخة اليومية، واختبار استرجاع أسبوعي.
+  backup:
+    <<: *backup
+    command: ["loop"]
+    volumes: &backup-volumes
+      - ${BACKUP_DIR:-./backups}:/backups
+      - backup-state:/state
+      - db-secrets:/secrets:ro
+      - odoo-data:/odoo-data:ro
+      - ./scripts/backup.sh:/deploy/backup.sh:ro
+    healthcheck:
+      test: ["CMD", "bash", "/deploy/backup.sh", "health"]
+      interval: 5m
+      timeout: 10s
+      retries: 3
+      start_period: 30m
+
+  # أوامر يدوية: docker compose run --rm setup
+  setup:
+    <<: *odoo
+    restart: "no"
+    profiles: [tools]
+    command: ["install"]
+
+  # الاسترجاع وحده يحتاج الكتابة في ملفات أودو: docker compose run --rm restore <اسم النسخة>
+  restore:
+    <<: *backup
+    restart: "no"
+    profiles: [tools]
+    entrypoint: ["bash", "/deploy/backup.sh", "restore"]
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+      - backup-state:/state
+      - db-secrets:/secrets:ro
+      - odoo-data:/odoo-data
+      - ./scripts/backup.sh:/deploy/backup.sh:ro
+
+networks:
+  # بلا اتصال بالإنترنت: قاعدة البيانات لا تُرى إلا من البرنامج والنسخ الاحتياطي.
+  internal:
+    internal: true
+  public:
+
+volumes:
+  db-data:
+  db-secrets:
+  odoo-data:
+  odoo-secrets:
+  caddy-data:
+  backup-state:
