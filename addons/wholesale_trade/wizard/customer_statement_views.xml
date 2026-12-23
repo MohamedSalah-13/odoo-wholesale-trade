@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_customer_statement_form" model="ir.ui.view">
+        <field name="name">wholesale.customer.statement.form</field>
+        <field name="model">wholesale.customer.statement</field>
+        <field name="arch" type="xml">
+            <form>
+                <group>
+                    <field name="partner_id" options="{'no_create': True}"/>
+                    <field name="date_from"/>
+                    <field name="date_to"/>
+                    <field name="company_id" groups="base.group_multi_company"/>
+                </group>
+                <footer>
+                    <button name="action_print" type="object" string="طباعة" class="btn-primary"/>
+                    <button string="إغلاق" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_customer_statement" model="ir.actions.act_window">
+        <field name="name">كشف حساب عميل</field>
+        <field name="res_model">wholesale.customer.statement</field>
+        <field name="view_mode">form</field>
+        <field name="target">new</field>
+    </record>
+
+    <menuitem id="menu_customer_statement" action="action_customer_statement"
+              parent="sale.sale_order_menu" sequence="50"
+              groups="sales_team.group_sale_manager,account.group_account_invoice"/>
+</odoo>

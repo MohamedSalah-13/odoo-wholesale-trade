@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="action_report_customer_statement" model="ir.actions.report">
+        <field name="name">كشف حساب عميل</field>
+        <field name="model">wholesale.customer.statement</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">wholesale_trade.report_customer_statement</field>
+        <field name="report_file">wholesale_trade.report_customer_statement</field>
+        <field name="print_report_name">'كشف حساب - %s' % object.partner_id.name</field>
+    </record>
+
+    <template id="report_customer_statement">
+        <t t-call="web.html_container">
+            <t t-foreach="docs" t-as="o">
+                <t t-set="company" t-value="o.company_id"/>
+                <t t-set="statement" t-value="o._get_statement()"/>
+                <t t-set="money" t-value="{'widget': 'monetary', 'display_currency': o.currency_id}"/>
+                <t t-call="web.external_layout">
+                    <div class="page" dir="rtl" style="text-align: right;">
+                        <h2>كشف حساب عميل</h2>
+                        <p>
+                            <strong>العميل: </strong><span t-field="o.partner_id"/><br/>
+                            <strong>الفترة: </strong>من <span t-field="o.date_from"/> إلى <span t-field="o.date_to"/>
+                        </p>
+                        <table class="table table-sm" style="width: 100%;">
+                            <thead>
+                                <tr>
+                                    <th style="text-align: right;">التاريخ</th>
+                                    <th style="text-align: right;">المستند</th>
+                                    <th style="text-align: right;">البيان</th>
+                                    <th style="text-align: left;">عليه</th>
+                                    <th style="text-align: left;">له</th>
+                                    <th style="text-align: left;">الرصيد</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td colspan="5" style="text-align: right;">رصيد سابق</td>
+                                    <td style="text-align: left;"><span t-out="statement['opening']" t-options="money"/></td>
+                                </tr>
+                                <tr t-foreach="statement['rows']" t-as="row">
+                                    <td style="text-align: right;"><span t-out="row['date']" t-options="{'widget': 'date'}"/></td>
+                                    <td style="text-align: right;"><span t-out="row['name']" dir="ltr"/></td>
+                                    <td style="text-align: right;"><span t-out="row['label']"/></td>
+                                    <td style="text-align: left;"><span t-if="row['debit']" t-out="row['debit']" t-options="money"/></td>
+                                    <td style="text-align: left;"><span t-if="row['credit']" t-out="row['credit']" t-options="money"/></td>
+                                    <td style="text-align: left;"><span t-out="row['balance']" t-options="money"/></td>
+                                </tr>
+                                <tr>
+                                    <td colspan="3" style="text-align: right;"><strong>إجمالي الفترة</strong></td>
+                                    <td style="text-align: left;"><strong t-out="statement['debit']" t-options="money"/></td>
+                                    <td style="text-align: left;"><strong t-out="statement['credit']" t-options="money"/></td>
+                                    <td/>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <h4>
+                            <t t-if="statement['closing'] &gt;= 0">المستحق على العميل: </t>
+                            <t t-else="">رصيد للعميل: </t>
+                            <span t-out="abs(statement['closing'])" t-options="money"/>
+                        </h4>
+                    </div>
+                </t>
+            </t>
+        </t>
+    </template>
+</odoo>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- نفعّل إعدادات موجودة أصلًا في أودو. noupdate: لو أوقفها العميل لاحقًا لا نعيد تفعيلها. -->
+    <data noupdate="1">
+        <!-- مفتاح حد الائتمان: بدونه لا يحسب أودو الطلبات غير المفوترة ضمن رصيد العميل. -->
+        <record id="base.main_company" model="res.company">
+            <field name="account_use_credit_limit" eval="True"/>
+        </record>
+
+        <record id="base.group_user" model="res.groups">
+            <field name="implied_ids" eval="[
+                (4, ref('uom.group_uom')),
+                (4, ref('sale.group_auto_done_setting')),
+            ]"/>
+            <!-- group_uom: البيع والشراء بالكرتونة أو الدستة.
+                 group_auto_done_setting: قفل الطلب بعد تأكيده، حتى لا تُعدَّل الأسعار بعد الموافقة. -->
+        </record>
+    </data>
+</odoo>
