@@ -4,6 +4,8 @@ name: odoo-wholesale-trade
 services:
   db:
     image: postgres:16
+    # بدونه، لو كان الجهاز مشغولًا وتأخر الفحص (healthcheck)، تظن القاعدة أنها انهارت وتقطع كل الاتصالات.
+    init: true
     environment:
       POSTGRES_USER: odoo
       POSTGRES_PASSWORD: odoo
@@ -16,8 +18,8 @@ services:
       timeout: 3s
       retries: 30
 
-  odoo:
-    image: odoo:20
+  odoo: &odoo
+    extends: { file: odoo-image.yml, service: odoo }
     # البورت 8070 داخل الـ container وخارجه: طباعة PDF تفتح ملفات التنسيق من نفس عنوان الموقع.
     command: ["odoo", "-d", "trade", "--http-port", "8070"]
     depends_on:
@@ -32,6 +34,23 @@ services:
     volumes:
       - odoo-data:/var/lib/odoo
       - ./addons:/mnt/extra-addons:ro
+
+  # الاختبارات، ومعها اختبار شاشة الكاشير في Chrome: docker compose run --rm tests
+  tests:
+    <<: *odoo
+    extends: { file: odoo-image.yml, service: odoo-with-chrome }
+    profiles: [tests]
+    # لو تغيّر رقم أودو تُبنى الصورة من جديد، فلا نختبر على نسخة قديمة دون أن ننتبه.
+    pull_policy: build
+    ports: []
+    # -u: لو القاعدة موجودة من مرة سابقة تُحدَّث، وإلا لا يعمل أي اختبار.
+    command:
+      - odoo
+      - --database=trade_test
+      - --init=wholesale_pos
+      - --update=wholesale_trade
+      - --test-tags=/wholesale_trade,/wholesale_pos
+      - --stop-after-init
 
 volumes:
   db-data:

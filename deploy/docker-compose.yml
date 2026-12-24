@@ -11,7 +11,7 @@ x-base: &base
 
 x-odoo: &odoo
   <<: *base
-  image: odoo:20
+  extends: &odoo-image { file: ../odoo-image.yml, service: odoo }
   init: true
   entrypoint: ["bash", "/deploy/odoo.sh"]
   depends_on:
@@ -51,7 +51,7 @@ services:
   # يعمل ثانية واحدة قبل الباقي ثم يقف: كلمات مرور عشوائية للقاعدة، وصلاحية مجلد ملفات أودو.
   prepare:
     <<: *base
-    image: odoo:20
+    extends: *odoo-image
     user: root
     restart: "no"
     network_mode: none

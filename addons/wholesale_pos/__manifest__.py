@@ -8,5 +8,7 @@
     'assets': {
         # ملفات JavaScript التي تُحمَّل داخل شاشة الكاشير فقط.
         'point_of_sale._assets_pos': ['wholesale_pos/static/src/**/*'],
+        # للاختبارات فقط، ولا تُحمَّل عند العميل.
+        'web.assets_tests': ['wholesale_pos/static/tests/tours/**/*'],
     },
 }
