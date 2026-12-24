@@ -65,6 +65,8 @@ services:
   db:
     <<: *base
     image: postgres:16
+    # بدونه، لو كان الجهاز مشغولًا وتأخر الفحص (healthcheck)، تظن القاعدة أنها انهارت وتقطع كل الاتصالات.
+    init: true
     depends_on:
       prepare: { condition: service_completed_successfully }
     environment:
