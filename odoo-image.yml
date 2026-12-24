@@ -1,0 +1,16 @@
+# نسخة أودو للمشروع كله: جهازك، والاختبارات، والعميل. الرقم مكتوب هنا فقط.
+# لا تكتب odoo:20 بدون تاريخ: تتغير كل أسبوعين تقريبًا إلى كود لم نختبره، وشاشة الكاشير تعتمد على كود أودو.
+# متى نغيّر الرقم وكيف؟ deploy/README.md، "تحديثات الأمان الخاصة بأودو".
+# ODOO_TAG للتشغيل الأسبوعي في CI فقط: يختبر أحدث نسخة قبل أن نعتمدها.
+x-odoo-image: &odoo-image odoo:${ODOO_TAG:-20.0-20261215}
+
+services:
+  odoo:
+    image: *odoo-image
+
+  # للاختبارات فقط، ولا يصل للعميل.
+  odoo-with-chrome:
+    build:
+      dockerfile: tests.Dockerfile
+      args:
+        ODOO_IMAGE: *odoo-image

@@ -4,9 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Every Sunday on the newest Odoo 20, so that an Odoo update breaks here and not at a client.
+  schedule:
+    - cron: '17 4 * * 0'
+  # The same check at any time: Actions > Tests > Run workflow.
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  # Empty means the version pinned in odoo-image.yml.
+  ODOO_TAG: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '20' || '' }}
 
 jobs:
   odoo:
@@ -16,17 +25,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {module: wholesale_trade, tags: /wholesale_trade}
+          - {module: wholesale_trade, service: odoo, tags: /wholesale_trade}
           # The checkout changes how customer debt is computed, so the base tests run again with it.
-          - {module: wholesale_pos, tags: '/wholesale_trade,/wholesale_pos'}
+          # Its own tests open the checkout screen in Chrome, which only the "tests" service has.
+          - {module: wholesale_pos, service: tests, tags: '/wholesale_trade,/wholesale_pos'}
     name: ${{ matrix.module }} on Odoo 20
     steps:
       - uses: actions/checkout@v4
       - name: Install ${{ matrix.module }} and run its tests
         run: |
           set -o pipefail
-          docker compose run --rm -T odoo \
+          docker compose run --rm -T ${{ matrix.service }} \
             odoo -d ci -i ${{ matrix.module }} \
             --test-tags ${{ matrix.tags }} --stop-after-init 2>&1 | tee odoo.log
           # Odoo exits with 0 even when the tag matches no test at all.
           grep -qE 'of [1-9][0-9]* tests' odoo.log
+      - name: Show the tested Odoo version
+        if: always()
+        run: grep -om1 'Odoo version .*' odoo.log >> "$GITHUB_STEP_SUMMARY"
