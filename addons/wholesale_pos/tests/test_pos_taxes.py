@@ -85,7 +85,7 @@ class TestPosTaxes(WholesalePosCommon):
         order = self._confirmed()
         pos_order = self._sell(self.wholesale, 10, None, sale_order=order)
         self.assertEqual(self._total_due(), 912)
-        pos_order.action_pos_order_cancel()
+        pos_order.with_context(active_ids=pos_order.ids).action_pos_order_cancel()
         self.assertEqual(self._total_due(), 912)
         with self.assertRaisesRegex(UserError, 'حد الائتمان'):
             self._confirmed()
@@ -93,7 +93,8 @@ class TestPosTaxes(WholesalePosCommon):
     def test_cancelled_order_can_be_collected_again(self):
         """الكاشير حذف طلبه، فيجب أن يظهر أمر البيع في قائمة التحصيل بالباقي منه."""
         order = self._confirmed()
-        self._sell(self.wholesale, 10, None, sale_order=order).action_pos_order_cancel()
+        pos_order = self._sell(self.wholesale, 10, None, sale_order=order)
+        pos_order.with_context(active_ids=pos_order.ids).action_pos_order_cancel()
         self.assertAlmostEqual(order.amount_unpaid, 912)
         self._sell(self.wholesale, 4, self.cash, sale_order=order)
         self.assertAlmostEqual(order.amount_unpaid, 547.2)
@@ -128,7 +129,7 @@ class TestPosTaxes(WholesalePosCommon):
         self.assertEqual(self._total_due(), 547.2)                     # بقي 6 قطع بسعر الأمر
 
     def test_dozens_sold_as_pieces_leave_no_piasters(self):
-        order = self._confirmed(product_uom=self.dozen.id, price_unit=1000)
+        order = self._confirmed(product_uom_id=self.dozen.id, price_unit=1000)
         self.assertEqual(self._total_due(), 11400)
         self._sell(self.wholesale, 120, self.cash, price=83.33, sale_order=order)
         self.assertEqual(self._total_due(), 0)
@@ -181,7 +182,7 @@ class TestPosTaxes(WholesalePosCommon):
 
     def test_quotation_debt_is_by_quantity(self):
         """عرض السعر بعد تأكيده دينه بالكمية: الخصم في الكاشير ليس دينًا، والصنف الذي لم يُسلَّم دين."""
-        self.cashier.groups_id += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
         quotation = self._order(self.wholesale, qty=10)
         self._sell(self.wholesale, 5, self.on_account, price=79.99)    # 455.94
         self.wholesale.credit_limit = 455.94
@@ -203,7 +204,7 @@ class TestPosTaxes(WholesalePosCommon):
         order.order_line = [Command.create({'product_id': self.product.id, 'product_uom_qty': -2})]
         order.action_confirm()
         self.assertEqual(self._total_due(), 729.6)
-        self.cashier.groups_id += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
         sold, returned = order.order_line
         pos_order = self._sell_lines(self.wholesale, self.cash, [
             (self.product, 5, 80, sold), (self.product, -2, 80, returned)], order)
@@ -237,8 +238,8 @@ class TestPosTaxes(WholesalePosCommon):
         """زر "إرجاع" في طلب الكاشير من شاشة المكتب: بضاعة رجعت نقدًا، لا تحتاج حد ائتمان."""
         self._sell(self.wholesale, 5, self.on_account)                 # 456
         self.wholesale.credit_limit = 456
-        self.cashier.groups_id += self.env.ref('sales_team.group_sale_salesman_all_leads')
-        self.cashier.groups_id += self.env.ref('point_of_sale.group_pos_manager')
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        self.cashier.group_ids += self.env.ref('point_of_sale.group_pos_manager')
         pos_order = self._sell(self.wholesale, 10, self.cash, sale_order=self._order(self.wholesale, qty=10))
         refund = pos_order.with_user(self.cashier)._refund()
         self.assertTrue(refund.lines.sale_order_origin_id)
@@ -261,6 +262,25 @@ class TestPosTaxes(WholesalePosCommon):
         self.assertEqual(self._total_due(), 547.2)
         self._sell(self.wholesale, -4, self.cash, refund_of=pos_order)
         self.assertEqual(self._total_due(), 547.2)
+
+    def test_the_rest_of_a_delivered_order_is_new_debt(self):
+        """صنف يُفوتر حسب المسلَّم: المكتب سلّم 6 من 10، فعليه 547.2. الأربعة الباقية بالآجل (364.8) دين جديد."""
+        self.product.invoice_policy = 'delivery'
+        order = self._confirmed()
+        picking = order.with_user(self.env.user).picking_ids
+        picking.move_ids.quantity = 6
+        picking.move_ids.picked = True
+        picking.with_context(skip_backorder=True, picking_ids_not_to_backorder=picking.ids).button_validate()
+        self.wholesale.credit_limit = 600
+        self.wholesale.invalidate_recordset()
+        self.assertEqual(self._total_due(), 547.2)
+        self.assertFalse(self._problem(0, order, qty=4, paid=364.8))
+        self.assertIn('حد الائتمان', self._problem(364.8, order, qty=4, paid=364.8))
+        self.assertIn('حد الائتمان', self._problem(912, order, qty=10, paid=912))
+        self.wholesale.credit_limit = 912
+        self.assertFalse(self._problem(364.8, order, qty=4, paid=364.8))
+        self._sell(self.wholesale, 4, self.on_account, sale_order=order)
+        self.assertEqual(self._total_due(), 912)
 
     def test_online_payment_is_checked_without_a_cashier(self):
         """العميل دفع من هاتفه، فأودو يكمل الطلب باسم الزائر وليس الكاشير. لا يجب أن يفشل بعد الدفع."""
@@ -313,8 +333,6 @@ class TestPosTaxes(WholesalePosCommon):
 
     def test_product_tax_reaches_the_screen(self):
         self.product.taxes_id = self.vat_included
-        data = self.session.with_user(self.cashier).load_data([])
-        product = next(p for p in data['product.product']['data'] if p['id'] == self.product.id)
-        tax = next(t for t in data['account.tax']['data'] if t['id'] == self.vat_included.id)
-        self.assertEqual(product['taxes_id'], self.vat_included.ids)
+        tax = self._screen_data(self.vat_included)
+        self.assertEqual(self._screen_data(self.product.product_tmpl_id)['taxes_id'], self.vat_included.ids)
         self.assertEqual((tax['amount'], tax['price_include']), (14, True))

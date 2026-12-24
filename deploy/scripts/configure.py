@@ -6,19 +6,19 @@ settings = env['ir.config_parameter']
 url = 'https://' + os.environ['DOMAIN']
 admin = env.ref('base.user_admin')
 
-settings.set_param('web.base.url', url)
-settings.set_param('web.base.url.freeze', 'True')
+settings.set_str('web.base.url', url)
+settings.set_bool('web.base.url.freeze', True)
 # طباعة PDF تفتح ملفات التنسيق من داخل الـ container. البورت 8072 عملية منفصلة:
 # لو استخدمنا 8069 وطبع اثنان معًا، ينتظر كل منهما الآخر ويتجمد البرنامج كله.
-settings.set_param('report.url', 'http://127.0.0.1:8072')
+settings.set_str('report.url', 'http://127.0.0.1:8072')
 
 env.cr.execute("select to_regclass('public.wholesale_setup_done') is null")
 first_time = env.cr.fetchone()[0]
 password = None
 if first_time:
     # افتراضيًا يستطيع أي زائر إنشاء حساب. نجعلها بالدعوة فقط.
-    settings.set_param('auth_signup.invitation_scope', 'b2b')
-    settings.set_param('auth_password_policy.minlength', '10')
+    settings.set_str('auth_signup.invitation_scope', 'b2b')
+    settings.set_int('auth_password_policy.minlength', 10)
     admin.write({'lang': 'ar_001', 'tz': os.environ['TIMEZONE']})
     # أودو يحمّل الحسابات والضرائب في آخر التركيب. لو انقطع قبلها ثم تكرر، لا يحمّلها وحده.
     if not env.company.chart_template:

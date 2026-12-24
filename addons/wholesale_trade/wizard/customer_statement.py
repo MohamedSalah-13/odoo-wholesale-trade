@@ -45,8 +45,9 @@ class CustomerStatement(models.TransientModel):
         opening = balance = opening or 0.0
 
         rows = []
+        # move_id.id: بترتيب التسجيل، فلا يظهر مرتجع اليوم قبل فاتورته.
         lines = MoveLine.search(
-            domain + [('date', '>=', self.date_from), ('date', '<=', self.date_to)], order='date, move_id, id')
+            domain + [('date', '>=', self.date_from), ('date', '<=', self.date_to)], order='date, move_id.id, id')
         # الفاتورة المقسطة لها أكثر من سطر، فنجمعها في صف واحد.
         for move, move_lines in lines.grouped('move_id').items():
             debit, credit = sum(move_lines.mapped('debit')), sum(move_lines.mapped('credit'))

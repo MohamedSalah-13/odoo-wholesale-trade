@@ -1,4 +1,5 @@
 from odoo.exceptions import UserError
+from odoo.fields import Command
 from odoo.tests import tagged
 
 from .common import WholesaleCommon
@@ -39,8 +40,22 @@ class TestConfirmRules(WholesaleCommon):
                     with self.assertRaisesRegex(UserError, 'أقل من التكلفة: %s\n' % self.product.name):
                         order.action_confirm()
 
+    def test_discount_written_by_hand(self):
+        """سطر بدون صنف كتب فيه البائع "خصم خاص" بالسالب: 200 من 800 = 60 للقطعة، والتكلفة 70."""
+        for discount, allowed in ((-100, True), (-200, False)):
+            with self.subTest(discount=discount):
+                order = self._order(self.wholesale, qty=10)
+                order.order_line = [Command.create(
+                    {'name': 'خصم خاص', 'product_uom_qty': 1, 'price_unit': discount, 'tax_ids': False})]
+                if allowed:
+                    order.action_confirm()
+                    self.assertEqual(order.state, 'sale')
+                else:
+                    with self.assertRaisesRegex(UserError, 'أقل من التكلفة'):
+                        order.action_confirm()
+
     def test_below_cost_with_dozen(self):
-        order = self._order(self.retail, product_uom=self.dozen.id, price_unit=839)
+        order = self._order(self.retail, product_uom_id=self.dozen.id, price_unit=839)
         with self.assertRaisesRegex(UserError, 'أقل من التكلفة'):
             order.action_confirm()
         order.order_line.price_unit = 840
@@ -145,6 +160,16 @@ class TestConfirmRules(WholesaleCommon):
         self._order(self.wholesale, qty=10).action_confirm()
         with self.assertRaisesRegex(UserError, 'حد الائتمان'):
             self._order(branch, qty=5).action_confirm()
+
+    def test_salesman_cannot_drop_the_debt(self):
+        """زر "إغلاق الفواتير" يُسقط ما لم يُفوتر من دين العميل، فهو للمدير فقط."""
+        order = self._order(self.wholesale, qty=10)
+        order.action_confirm()
+        with self.assertRaisesRegex(UserError, 'لمدير المبيعات فقط'):
+            order.action_close_invoicing()
+        self.assertEqual(self._due(self.wholesale), (0, 800))
+        order.with_user(self.manager).action_close_invoicing()
+        self.assertEqual(self._due(self.wholesale), (0, 0))
 
     def test_no_limit_means_no_block(self):
         order = self._order(self.wholesale, qty=1000)

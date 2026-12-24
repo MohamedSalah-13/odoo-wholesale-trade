@@ -5,11 +5,12 @@
         <!-- مفتاح حد الائتمان: بدونه لا يحسب أودو الطلبات غير المفوترة ضمن رصيد العميل. -->
         <record id="base.main_company" model="res.company">
             <field name="account_use_credit_limit" eval="True"/>
+            <!-- متوسط التكلفة: كل استلام من مورد يحدّث تكلفة الصنف، فيقارن منع البيع تحت التكلفة بأسعار الشراء الفعلية.
+                 الافتراضي في أودو "السعر القياسي"، وهو رقم ثابت لا يتغير مع الشراء. -->
+            <field name="cost_method">average</field>
         </record>
-
-        <!-- متوسط التكلفة: كل استلام من مورد يحدّث تكلفة الصنف، فيقارن منع البيع تحت التكلفة بأسعار الشراء الفعلية.
-             الافتراضي في أودو "السعر القياسي"، وهو رقم ثابت لا يتغير مع الشراء. -->
-        <function model="ir.default" name="set" eval="('product.category', 'property_cost_method', 'average')"/>
+        <!-- السطر السابق للشركة الموجودة، وهذا لأي شركة تُضاف بعدها. -->
+        <function model="ir.default" name="set" eval="('res.company', 'cost_method', 'average')"/>
 
         <record id="base.group_user" model="res.groups">
             <field name="implied_ids" eval="[

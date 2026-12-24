@@ -1,3 +1,0 @@
-id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
-access_customer_statement_sale_manager,customer.statement.sale.manager,model_wholesale_customer_statement,sales_team.group_sale_manager,1,1,1,1
-access_customer_statement_accountant,customer.statement.accountant,model_wholesale_customer_statement,account.group_account_invoice,1,1,1,1

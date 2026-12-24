@@ -43,7 +43,7 @@ class SaleOrder(models.Model):
             if not problems:
                 continue
             if is_manager:
-                # _message_log وليس message_post: الثانية ترفض المستخدم الذي ليس له بريد.
+                # _message_log: ملاحظة داخلية فقط، بلا رسائل للمتابعين.
                 order._message_log(
                     body=Markup('<br/>').join(['تم التأكيد بصلاحية المدير رغم التالي:', *problems]))
             elif self.env.user._is_internal():
@@ -52,6 +52,12 @@ class SaleOrder(models.Model):
             else:
                 # العميل نفسه يؤكد من البوابة: لا نكشف له التكلفة أو تفاصيل الائتمان.
                 raise UserError('لا يمكن تأكيد الطلب الآن. برجاء التواصل مع مندوب المبيعات.')
+
+    def action_close_invoicing(self):
+        """زر جديد في أودو 20 يُسقط ما لم يُفوتر من دين العميل، فنجعله للمدير فقط مثل زر إلغائه."""
+        if not self.env.user.has_group('sales_team.group_sale_manager'):
+            raise UserError('إغلاق الفواتير يُسقط باقي الطلب من دين العميل، فهو لمدير المبيعات فقط.')
+        return super().action_close_invoicing()
 
     def _get_below_cost_problem(self):
         lines = self._get_below_cost_lines()
@@ -64,13 +70,13 @@ class SaleOrder(models.Model):
 
     def _get_goods_lines(self):
         return self.order_line.filtered(
-            lambda line: not line.display_type and not line.is_downpayment and not line._is_discount_line())
+            lambda line: not line.display_type and not line.is_downpayment and not line._is_order_discount())
 
     def _get_discount_share(self):
         """ما يبقى من السعر بعد الخصم على الطلب كله. مثال: خصم 2% = 0.98.
         أودو يكتب هذا الخصم في سطر مستقل بالسالب، فنوزعه على الأصناف قبل المقارنة بالتكلفة.
         """
-        discounts = self.order_line.filtered(lambda line: line._is_discount_line())
+        discounts = self.order_line.filtered(lambda line: line._is_order_discount())
         goods_total = sum(self._get_goods_lines().mapped('price_subtotal'))
         return 1 + sum(discounts.mapped('price_subtotal')) / goods_total if goods_total else 1
 

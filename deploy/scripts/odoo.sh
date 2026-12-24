@@ -10,6 +10,18 @@ sql() { psql -XAtq -v ON_ERROR_STOP=1 -h db -U odoo -d trade -c "$1"; }
 # القاعدة الجديدة تبدأ بمستخدم admin وكلمة مرور admin، فلا نشغّل الموقع قبل أن يغيّرها install.
 is_set_up() { [ "$(sql "select to_regclass('public.wholesale_setup_done') is not null" 2>/dev/null)" = t ]; }
 
+# قاعدة من إصدار أودو أقدم لا تتحول بأمر update، والمحاولة تتلفها. قد تصل هنا باسترجاع نسخة قديمة.
+check_version() {
+    local program database
+    program=$(python3 -c 'from odoo import release; print(release.series)')
+    database=$(sql "select latest_version from ir_module_module where name = 'base'")
+    [[ "$database" == "$program".* ]] || {
+        echo "ERROR: these data belong to Odoo ${database%.*.*}, and this program is Odoo $program. Nothing was changed." >&2
+        echo "Use the program version that these data came from." >&2
+        exit 1
+    }
+}
+
 odoo_once() { odoo --config=/deploy/odoo.conf --no-http --workers=0 --max-cron-threads=0 --stop-after-init "$@"; }
 
 # كل الـ Modules الموجودة في addons. تحديث wholesale_pos لا يحدّث wholesale_trade الذي يعتمد عليه.
@@ -47,8 +59,8 @@ check_modules() {
 
 [[ "$COUNTRY" =~ ^[A-Z]{2}$ ]] || { echo "ERROR: COUNTRY in .env must be two capital letters, like EG" >&2; exit 1; }
 
-# التحديث الفوري والطباعة يحتاجان عملية منفصلة، ولا تعمل مع 0.
-[[ "$WORKERS" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: WORKERS in .env must be 1 or more" >&2; exit 1; }
+# التحديث الفوري يحتاج عملية منفصلة لا تعمل مع 0، وأودو 20 يرفض طباعة PDF مع 1.
+[[ "$WORKERS" =~ ^([2-9]|[1-9][0-9]+)$ ]] || { echo "ERROR: WORKERS in .env must be 2 or more" >&2; exit 1; }
 
 case "${1:-start}" in
     start)
@@ -56,6 +68,7 @@ case "${1:-start}" in
             echo "Not ready yet: waiting for the database, or for 'docker compose run --rm setup'."
             sleep 10
         done
+        check_version
         exec odoo --config=/deploy/odoo.conf --workers="$WORKERS"
         ;;
     install)
@@ -72,6 +85,7 @@ case "${1:-start}" in
         ;;
     update)
         is_set_up || { echo "ERROR: not installed yet. Run: docker compose run --rm setup" >&2; exit 1; }
+        check_version
         odoo_once -u "$(project_modules)"
         check_modules
         configure
@@ -79,6 +93,7 @@ case "${1:-start}" in
         ;;
     reset-admin)
         is_set_up || { echo "ERROR: not installed yet. Run: docker compose run --rm setup" >&2; exit 1; }
+        check_version
         RESET_ADMIN=1 configure
         ;;
     *)

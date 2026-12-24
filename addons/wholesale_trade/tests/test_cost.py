@@ -11,6 +11,12 @@ class TestCost(WholesaleCommon):
     def test_new_categories_use_average_cost(self):
         category = self.env['product.category'].create({'name': 'زيوت'})
         self.assertEqual(category.property_cost_method, 'average')
+        new_company = self.env['res.company'].create({'name': 'فرع جديد'})
+        self.assertEqual(category.with_company(new_company).property_cost_method, 'average')
+
+    def test_product_without_a_category_uses_average_cost(self):
+        self.assertFalse(self.product.categ_id)
+        self.assertEqual(self.product.cost_method, 'average')
 
     def test_supplier_price_increase_blocks_old_selling_price(self):
         self._buy(10, 70)

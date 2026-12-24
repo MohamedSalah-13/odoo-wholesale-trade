@@ -17,7 +17,7 @@ services:
       retries: 30
 
   odoo:
-    image: odoo:18
+    image: odoo:20
     # البورت 8070 داخل الـ container وخارجه: طباعة PDF تفتح ملفات التنسيق من نفس عنوان الموقع.
     command: ["odoo", "-d", "trade", "--http-port", "8070"]
     depends_on:

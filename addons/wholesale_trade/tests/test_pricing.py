@@ -17,7 +17,7 @@ class TestPricing(WholesaleCommon):
         self.assertEqual(self._order(self.wholesale).order_line.price_unit, 100)
 
     def test_dozen_price(self):
-        line = self._order(self.wholesale, qty=2, product_uom=self.dozen.id).order_line
+        line = self._order(self.wholesale, qty=2, product_uom_id=self.dozen.id).order_line
         self.assertEqual(line.price_unit, 960)
         self.assertEqual(line.price_subtotal, 1920)
 

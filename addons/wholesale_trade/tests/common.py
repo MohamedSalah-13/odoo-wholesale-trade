@@ -63,7 +63,7 @@ class WholesaleCommon(TransactionCase):
             'partner_id': self.env['res.partner'].create({'name': 'مورد'}).id,
             'order_line': [Command.create({
                 'product_id': self.product.id, 'product_qty': qty, 'price_unit': price,
-                'product_uom': (uom or self.unit).id, 'taxes_id': [Command.set(taxes.ids if taxes else [])],
+                'uom_id': (uom or self.unit).id, 'tax_ids': [Command.set(taxes.ids if taxes else [])],
                 **line_vals})],
         })
         purchase.button_confirm()

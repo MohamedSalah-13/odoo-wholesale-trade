@@ -1,5 +1,5 @@
 from odoo import api, fields, models
-from odoo.osv import expression
+from odoo.fields import Domain
 from odoo.tools.misc import formatLang
 
 PRICE_TIERS = [
@@ -30,8 +30,8 @@ class ResPartner(models.Model):
             return
         partners.credit_to_invoice = 0
         # sudo: الدين واحد لكل من يقرؤه، حتى لو لا يرى كل أوامر البيع.
-        for order in self.env['sale.order'].sudo().search(expression.AND([
-            [('company_id', '=', company.id), ('state', '=', 'sale'),
+        for order in self.env['sale.order'].sudo().search(Domain.AND([
+            [('company_id', '=', company.id), ('state', '=', 'sale'), ('invoicing_closed', '=', False),
              ('partner_invoice_id.commercial_partner_id', 'in', partners.ids)],
             self._get_open_orders_domain(),
         ])):

@@ -46,18 +46,18 @@ class TestTaxes(WholesaleCommon):
 
     def test_dozen_with_vat_included(self):
         self.product.taxes_id = self.vat_included
-        order = self._confirmed(2, product_uom=self.dozen.id)
+        order = self._confirmed(2, product_uom_id=self.dozen.id)
         self.assertEqual((order.order_line.price_unit, order.amount_total), (960, 1920))
 
     def test_exempt_customer_does_not_pay_the_included_vat(self):
         """عميل معفى: تُطرح الضريبة من السعر الشامل، ولا يدفعها ولا نبيع له بأقل من التكلفة بدون تنبيه."""
         self.product.taxes_id = self.vat_included
         exempt = self._tax('معفى', 0)
-        self.wholesale.property_account_position_id = self.env['account.fiscal.position'].create({
-            'name': 'معفى', 'tax_ids': [Command.create({
-                'tax_src_id': self.vat_included.id, 'tax_dest_id': exempt.id})]})
+        self.wholesale.property_account_position_id = self.env['account.fiscal.position'].create({'name': 'معفى'})
+        exempt.fiscal_position_ids = self.wholesale.property_account_position_id
+        exempt.original_tax_ids = self.vat_included
         order = self._order(self.wholesale, qty=10)
-        self.assertEqual(order.order_line.tax_id, exempt)
+        self.assertEqual(order.order_line.tax_ids, exempt)
         self.assertEqual((round(order.order_line.price_unit, 2), order.amount_total), (70.18, 701.75))
         order.action_confirm()                                         # 70.18 أعلى من التكلفة 70
         self.product.standard_price = 71
@@ -219,10 +219,9 @@ class TestTaxes(WholesaleCommon):
         self.assertEqual(self._due(self.wholesale), (-91.2, 547.2))    # 912 - 456
 
     def _return_goods(self, picking, qty):
-        wizard = self.env['stock.return.picking'].with_context(
-            active_model='stock.picking', active_ids=picking.ids, active_id=picking.id).create({})
-        wizard.product_return_moves.quantity = qty
-        self._validate(self.env['stock.picking'].browse(wizard.action_create_returns()['res_id']))
+        goods_back = self.env['stock.picking'].browse(picking.action_return()['res_id'])
+        goods_back.move_ids.product_uom_qty = qty
+        self._validate(goods_back)
 
     def test_return_between_two_deliveries(self):
         """صنف يُفوتر حسب المسلَّم: سُلّم 6 وفُوترت، ورجع 2 بإشعار دائن، ثم سُلّم الباقي 4. معه 8 لم يدفعها."""
@@ -246,6 +245,8 @@ class TestTaxes(WholesaleCommon):
                 picking = self._deliver(order, qty, backorder=False)
                 self.assertEqual(self._due(self.wholesale), (0, total))
                 self._pay(self._invoice(order))
+                self.assertEqual(self._due(self.wholesale), (0, 0))
+                picking.action_return()                                # فتح شاشة الإرجاع ولم يكملها
                 self.assertEqual(self._due(self.wholesale), (0, 0))
                 self._return_goods(picking, 2)
                 self.assertEqual(self._due(self.wholesale), (0, 0))    # رجعت قطعتان، ولم يصدر إشعار الدائن بعد

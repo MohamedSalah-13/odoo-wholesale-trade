@@ -1,0 +1,3 @@
+id,name,model_id,group_id/id,operation,domain
+access_customer_statement_sale_manager,customer.statement.sale.manager,wholesale.customer.statement,sales_team.group_sale_manager,crud,
+access_customer_statement_accountant,customer.statement.accountant,wholesale.customer.statement,account.group_account_invoice,crud,

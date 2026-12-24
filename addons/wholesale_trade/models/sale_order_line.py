@@ -24,7 +24,7 @@ class SaleOrderLine(models.Model):
         # _price_compute تحوّل السعر لوحدة السطر (كرتونة مثلًا) ولعملة الطلب.
         return self.product_id._price_compute(
             price_field,
-            uom=self.product_uom,
+            uom=self.product_uom_id,
             currency=self.currency_id,
             company=self.company_id,
             date=self._get_order_date(),
@@ -45,12 +45,17 @@ class SaleOrderLine(models.Model):
         """الكمية التي ستُفوتر لاحقًا. سالبة لو السطر نفسه بالسالب، أي بضاعة يأخذها منه المحل بدلًا."""
         self.ensure_one()
         expected = self.product_uom_qty
-        moves = self.move_ids.filtered(lambda move: move.state != 'cancel')
-        if self.product_id.invoice_policy == 'delivery' and moves and all(move.state == 'done' for move in moves):
-            # يُفوتر ما سُلّم فقط، والتسليم انتهى. qty_delivered مطروح منها المرتجع، و_get_done_qty لا.
+        if self._is_only_delivered_owed():
+            # qty_delivered مطروح منها المرتجع، و_get_done_qty لا.
             expected = self.qty_delivered + self._get_returned_qty()
         remaining = expected - self._get_done_qty()
         return remaining if self._is_same_direction(remaining) else 0.0
+
+    def _is_only_delivered_owed(self):
+        """صنف يُفوتر حسب المسلَّم وانتهى تسليمه: على العميل ما استلمه فقط، ولو طلب أكثر."""
+        # زر "إرجاع" يحفظ مسودة فورًا ولو لم يكمل أحد الإرجاع. هي لا تعني أن التسليم لم ينتهِ.
+        moves = self.move_ids.filtered(lambda move: move.state != 'cancel' and not move.origin_returned_move_id)
+        return self.product_id.invoice_policy == 'delivery' and moves and all(move.state == 'done' for move in moves)
 
     def _get_done_qty(self):
         """الكمية التي فُوترت فعلًا. المرتجع لا ينقصها، لأن ما رجع لن يُفوتر مرة أخرى،
@@ -66,7 +71,7 @@ class SaleOrderLine(models.Model):
             qty for qty, is_correction in self._get_posted_quantities()
             if not is_correction and not self._is_same_direction(qty))
         came_back = sum(
-            move.product_uom._compute_quantity(move.quantity, self.product_uom)
+            move.uom_id._compute_quantity(move.quantity, self.product_uom_id)
             for move in self._get_outgoing_incoming_moves()[1] if move.state == 'done')
         return min(credited, came_back)
 
@@ -75,12 +80,18 @@ class SaleOrderLine(models.Model):
         الإشارة من نوع المستند: أودو يحوّل الفاتورة السالبة إلى إشعار دائن ويعكس الكمية.
         """
         return [
-            (-line.move_id.direction_sign * line.product_uom_id._compute_quantity(line.quantity, self.product_uom),
+            (-line.move_id.direction_sign * line.product_uom_id._compute_quantity(line.quantity, self.product_uom_id),
              line.move_id.is_correction)
             for line in self.invoice_lines if line.parent_state == 'posted']
 
     def _is_same_direction(self, qty):
         return qty * self.product_uom_qty > 0
+
+    def _is_order_discount(self):
+        """خصم على الطلب كله: زر الخصم في أودو، أو سطر كتبه البائع بيده بدون صنف وبسعر سالب."""
+        self.ensure_one()
+        return self._is_discount_line() or (
+            not self.product_id and not self.display_type and not self.is_downpayment and self.price_subtotal < 0)
 
     def _is_below_cost(self, share=1.0):
         """يقارن السعر بعد الخصم وقبل الضريبة بتكلفة الصنف. share: انظر _get_discount_share."""
@@ -88,7 +99,7 @@ class SaleOrderLine(models.Model):
         if not self.product_id or self.product_uom_qty <= 0:
             return False
         return self.currency_id.compare_amounts(
-            self.price_reduce_taxexcl * share, self._get_unit_cost(self.product_uom)) < 0
+            self.price_reduce_taxexcl * share, self._get_unit_cost(self.product_uom_id)) < 0
 
     def _get_unit_cost(self, uom):
         """تكلفة وحدة من الصنف (قطعة أو كرتونة) بعملة الطلب."""

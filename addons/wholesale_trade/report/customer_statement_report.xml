@@ -5,7 +5,6 @@
         <field name="model">wholesale.customer.statement</field>
         <field name="report_type">qweb-pdf</field>
         <field name="report_name">wholesale_trade.report_customer_statement</field>
-        <field name="report_file">wholesale_trade.report_customer_statement</field>
         <field name="print_report_name">'كشف حساب - %s' % object.partner_id.name</field>
     </record>
 
