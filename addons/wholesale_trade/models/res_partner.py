@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 from odoo import api, fields, models
 from odoo.fields import Domain
 from odoo.tools.misc import formatLang
@@ -21,31 +23,39 @@ class ResPartner(models.Model):
 
     def _compute_credit_to_invoice(self):
         """ما على العميل ولم يصل للحسابات بعد. أودو يحسبه خطأ لو رجعت بضاعة أو صدرت فاتورة عربون
-        أو مر الطلب على الكاشير، فنستبدل ما حسبه بالدين الحقيقي لكل طلب.
+        أو مر الطلب على الكاشير، فنحسب بدلًا منه الدين الحقيقي لكل طلب.
         """
-        super()._compute_credit_to_invoice()
-        company = self.env.company
         partners = self.commercial_partner_id & self
-        if not partners or not company.account_use_credit_limit:
-            return
-        partners.credit_to_invoice = 0
+        # حساب أودو طويل ولا نستخدمه، فنتركه لمن لا نحسب لهم: الفروع وجهات الاتصال، ودينهم صفر.
+        super(ResPartner, self - partners)._compute_credit_to_invoice()
+        company, today = self.env.company, fields.Date.context_today(self)
+        debts = defaultdict(float)
+        for order in partners._get_open_orders(company):
+            debts[order.partner_invoice_id.commercial_partner_id.id] += order.currency_id._convert(
+                order._get_open_debt(), company.currency_id, company, today)
+        for partner in partners:
+            partner.credit_to_invoice = debts[partner.id]
+
+    def _get_open_orders(self, company):
+        """أوامر العملاء المؤكدة التي قد يبقى منها دين. الباقي انتهى، فلا نقرأ تاريخ العميل كله في كل مرة."""
         # sudo: الدين واحد لكل من يقرؤه، حتى لو لا يرى كل أوامر البيع.
-        for order in self.env['sale.order'].sudo().search(Domain.AND([
-            [('company_id', '=', company.id), ('state', '=', 'sale'), ('invoicing_closed', '=', False),
-             ('partner_invoice_id.commercial_partner_id', 'in', partners.ids)],
-            self._get_open_orders_domain(),
-        ])):
-            customer = order.partner_invoice_id.commercial_partner_id.with_env(self.env)
-            customer.credit_to_invoice += order.currency_id._convert(
-                order._get_open_debt(), company.currency_id, company, fields.Date.context_today(self))
+        orders = self.env['sale.order'].sudo()
+        confirmed = [
+            ('company_id', '=', company.id), ('state', '=', 'sale'), ('invoicing_closed', '=', False),
+            ('partner_invoice_id.commercial_partner_id', 'in', self.ids)]
+        # بحث لكل سبب وحده: لو جمعناها بـ "أو" تفحص قاعدة البيانات كل الأوامر المنتهية، وهي أغلب الأوامر.
+        return orders.union(
+            orders.search(Domain.AND([confirmed, reason])) for reason in self._get_open_order_reasons())
 
     @api.model
-    def _get_open_orders_domain(self):
-        """الأوامر التي قد يبقى منها دين. الباقي انتهى، فلا نقرأ تاريخ العميل كله في كل مرة."""
-        return ['|', '|', ('invoice_status', '!=', 'invoiced'),
-                # أودو يعتبر المسودة فاتورة، وهي لم تصل للحسابات.
-                ('order_line.invoice_lines.parent_state', '=', 'draft'),
-                ('order_line', 'any', ['|', ('untaxed_amount_to_invoice', '>', 0), ('invoice_status', '=', 'no')])]
+    def _get_open_order_reasons(self):
+        """شرط لكل سبب قد يُبقي الأمر مفتوحًا، ويكفي أن يتحقق واحد منها."""
+        return [
+            [('invoice_status', '!=', 'invoiced')],
+            # أودو يعتبر المسودة فاتورة، وهي لم تصل للحسابات.
+            [('order_line.invoice_lines.parent_state', '=', 'draft')],
+            [('order_line', 'any', ['|', ('untaxed_amount_to_invoice', '>', 0), ('invoice_status', '=', 'no')])],
+        ]
 
     def _get_credit_limit_problem(self, company, amount, already_checked=0.0):
         """يعيد نص المشكلة لو بيع بقيمة amount سيتجاوز حد الائتمان، وإلا False.

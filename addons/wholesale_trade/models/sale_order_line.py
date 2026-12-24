@@ -78,9 +78,11 @@ class SaleOrderLine(models.Model):
 
     def _is_only_delivered_owed(self):
         """صنف يُفوتر حسب المسلَّم وانتهى تسليمه: على العميل ما استلمه فقط، ولو طلب أكثر."""
+        if self.product_id.invoice_policy != 'delivery':
+            return False
         # زر "إرجاع" يحفظ مسودة فورًا ولو لم يكمل أحد الإرجاع. هي لا تعني أن التسليم لم ينتهِ.
         moves = self.move_ids.filtered(lambda move: move.state != 'cancel' and not move.origin_returned_move_id)
-        return self.product_id.invoice_policy == 'delivery' and moves and all(move.state == 'done' for move in moves)
+        return moves and all(move.state == 'done' for move in moves)
 
     def _get_done_qty(self):
         """الكمية التي فُوترت فعلًا. المرتجع لا ينقصها، لأن ما رجع لن يُفوتر مرة أخرى،

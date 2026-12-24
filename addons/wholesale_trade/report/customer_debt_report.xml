@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="action_report_customer_debt" model="ir.actions.report">
+        <field name="name">ديون العملاء</field>
+        <field name="model">wholesale.customer.debt</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">wholesale_trade.report_customer_debt</field>
+    </record>
+
+    <template id="report_customer_debt">
+        <!-- الأعمدة كثيرة، فالورقة بالعرض. -->
+        <t t-set="data_report_landscape" t-value="True"/>
+        <t t-call="web.html_container">
+            <t t-set="currency" t-value="res_company.currency_id"/>
+            <t t-set="money" t-value="{'widget': 'float', 'precision': currency.decimal_places}"/>
+            <t t-set="ages" t-value="['not_due', 'late_30', 'late_60', 'late_90', 'late_older']"/>
+            <t t-call="web.external_layout">
+                <div class="page" dir="rtl" style="text-align: right;">
+                    <h2>ديون العملاء</h2>
+                    <p>
+                        <strong>التاريخ: </strong>
+                        <span t-out="datetime.datetime.now()" t-options="{'widget': 'datetime', 'hide_seconds': True}"/><br/>
+                        <strong>عدد العملاء: </strong>
+                        <t t-out="len(docs)"/> من <t t-out="docs.search_count([])"/> عليهم دين<br/>
+                        المبالغ بعملة <t t-out="currency.name"/>. وأعمار الفواتير بعدد الأيام بعد موعد السداد.
+                    </p>
+                    <table class="table table-sm" style="width: 100%; font-size: 11px;">
+                        <thead>
+                            <tr>
+                                <th style="text-align: right;" t-out="docs._fields['partner_id'].string"/>
+                                <th t-foreach="['invoiced', 'uninvoiced', 'total', 'credit_limit', 'remaining']" t-as="name"
+                                    style="text-align: left;" t-out="docs._fields[name].string"/>
+                                <th style="text-align: right;" t-out="docs._fields['state'].string"/>
+                                <th t-foreach="ages" t-as="name" style="text-align: left;" t-out="docs._fields[name].string"/>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr t-foreach="docs" t-as="debt">
+                                <td style="text-align: right;"><span t-field="debt.partner_id"/></td>
+                                <td style="text-align: left;"><span t-out="debt.invoiced" t-options="money" dir="ltr"/></td>
+                                <td style="text-align: left;"><span t-out="debt.uninvoiced" t-options="money" dir="ltr"/></td>
+                                <td style="text-align: left;"><strong t-out="debt.total" t-options="money" dir="ltr"/></td>
+                                <t t-if="debt.state == 'no_limit'">
+                                    <td/>
+                                    <td/>
+                                </t>
+                                <t t-else="">
+                                    <td style="text-align: left;"><span t-out="debt.credit_limit" t-options="money" dir="ltr"/></td>
+                                    <td style="text-align: left;"><span t-out="debt.remaining" t-options="money" dir="ltr"/></td>
+                                </t>
+                                <td style="text-align: right;"><span t-field="debt.state"/></td>
+                                <td t-foreach="ages" t-as="name" style="text-align: left;">
+                                    <span t-if="debt[name]" t-out="debt[name]" t-options="money" dir="ltr"/>
+                                </td>
+                            </tr>
+                            <tr>
+                                <td style="text-align: right;"><strong>الإجمالي</strong></td>
+                                <td t-foreach="['invoiced', 'uninvoiced', 'total']" t-as="name" style="text-align: left;">
+                                    <strong t-out="sum(docs.mapped(name))" t-options="money" dir="ltr"/>
+                                </td>
+                                <td colspan="3"/>
+                                <td t-foreach="ages" t-as="name" style="text-align: left;">
+                                    <strong t-out="sum(docs.mapped(name))" t-options="money" dir="ltr"/>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </t>
+        </t>
+    </template>
+</odoo>

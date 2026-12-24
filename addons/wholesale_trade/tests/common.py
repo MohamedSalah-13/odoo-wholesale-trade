@@ -2,6 +2,8 @@ from odoo import fields
 from odoo.fields import Command
 from odoo.tests import TransactionCase, new_test_user
 
+from ..report.customer_debt import AGES
+
 
 class WholesaleCommon(TransactionCase):
 
@@ -46,9 +48,29 @@ class WholesaleCommon(TransactionCase):
             'invoice_repartition_line_ids': lines, 'refund_repartition_line_ids': lines})
 
     def _due(self, partner):
-        """(فواتير لم تُدفع، بيع مؤكد لم يُفوتر) كما يحسبهما البرنامج لحد الائتمان."""
+        """(فواتير لم تُدفع، بيع مؤكد لم يُفوتر) كما يحسبهما البرنامج لحد الائتمان.
+        كل اختبار يسأل عن الدين يتأكد هنا أن شاشة ديون العملاء تعرض الرقم نفسه.
+        """
         partner.invalidate_recordset()
-        return round(partner.credit, 2), round(partner.credit_to_invoice, 2)
+        invoiced, uninvoiced = round(partner.credit, 2), round(partner.credit_to_invoice, 2)
+        debt = self._debt(partner)
+        if round(invoiced + uninvoiced, 2) > 0:
+            self.assertEqual((debt.invoiced, debt.uninvoiced), (invoiced, uninvoiced))
+            self.assertAlmostEqual(debt.total, invoiced + uninvoiced)
+            self.assertAlmostEqual(sum(self._ages(debt).values()), invoiced, msg='أعمار الفواتير لا تساوي مجموعها')
+        else:
+            self.assertFalse(debt, 'عميل ليس عليه دين ظهر في شاشة الديون')
+        return invoiced, uninvoiced
+
+    def _debt(self, partner, user=None):
+        """سطر العميل في شاشة ديون العملاء، محسوبًا من جديد."""
+        self.env.invalidate_all()
+        return self.env['wholesale.customer.debt'].with_user(user or self.manager).search(
+            [('partner_id', '=', partner.id)])
+
+    def _ages(self, debt):
+        """{خانة العمر: المبلغ}"""
+        return {age: debt[age] for age in AGES}
 
     def _order(self, partner, qty=1, user=None, **line_vals):
         return self.env['sale.order'].with_user(user or self.salesman).create({
