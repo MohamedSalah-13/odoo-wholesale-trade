@@ -1,6 +1,7 @@
 from odoo import fields
 from odoo.fields import Command
 from odoo.tests import TransactionCase, new_test_user
+from odoo.tools import SQL
 
 from ..report.customer_debt import AGES
 
@@ -108,15 +109,42 @@ class WholesaleCommon(TransactionCase):
         picking.button_validate()
         self.assertEqual(picking.state, 'done')
 
-    def _invoice(self, order):
+    def _deliver(self, order, qty, backorder):
+        # أودو يرفض التسليم الجزئي من مستخدم بلا بريد، فيسلّم مستخدم آخر.
+        order = order.with_user(self.env.user)
+        picking = order.picking_ids.filtered(lambda picking: picking.state not in ('done', 'cancel'))
+        picking.move_ids.quantity = qty
+        picking.move_ids.picked = True
+        picking.with_context(
+            skip_backorder=True, picking_ids_not_to_backorder=[] if backorder else picking.ids).button_validate()
+        self.assertEqual(picking.state, 'done')
+        return picking
+
+    def _return_goods(self, picking, qty):
+        """زر "إرجاع" في التسليم. ولو ضُغط في المرتجع نفسه، فالبضاعة تخرج للعميل من جديد."""
+        goods_back = self.env['stock.picking'].browse(picking.action_return()['res_id'])
+        goods_back.move_ids.product_uom_qty = qty
+        self._validate(goods_back)
+
+    def _invoice(self, order, qty=None):
         invoice = order.sudo()._create_invoices()
+        if qty:
+            invoice.invoice_line_ids.quantity = qty
         invoice.action_post()
         return invoice
 
-    def _refund(self, invoice, qty):
+    def _refund(self, invoice, qty, price=None):
         refund = invoice._reverse_moves([{'invoice_date': invoice.invoice_date}])
         refund.invoice_line_ids.quantity = qty
+        if price:
+            refund.invoice_line_ids.price_unit = price
         refund.action_post()
+
+    def _correct(self, invoice):
+        """زر "عكس وإنشاء الفاتورة". البديل يبقى مسودة."""
+        self.env['account.move.reversal'].with_context(
+            active_model='account.move', active_ids=invoice.ids).create({
+                'journal_id': invoice.journal_id.id}).modify_moves()
 
     def _deposit(self, order, percent):
         """فاتورة عربون بنسبة من الطلب، مرحّلة ولم تُدفع."""
@@ -134,3 +162,74 @@ class WholesaleCommon(TransactionCase):
         if amount:
             wizard.amount = amount
         wizard.action_create_payments()
+
+
+class OrderStepsCommon(WholesaleCommon):
+    """خطوات المكتب على أمر بيع من 10 قطع بـ 80، ودين العميل بعدها."""
+
+    # الاختبار كله يحدث في لحظة واحدة، والبرنامج يعرف ترتيب الخطوات من هذه الأوقات.
+    TIMES = {'account_move': 'create_date', 'stock_move': 'date'}
+    # سُلّم 5 وفُوترت، ثم رجعت وصدر بها إشعار دائن: عليه الخمسة الباقية فقط.
+    HALF_CAME_BACK = 'deliver 5', 'invoice 5', 'take_back 5', 'credit 5', (0, 400)
+
+    def _assert_debts(self, *steps):
+        """ينفذ الخطوات بالترتيب لعميل جديد، وبين كل خطوتين ساعة. الخطوة 'deliver 5' = _step_deliver(5).
+        والرقمان (0, 400) = الدين المتوقع هنا: (فواتير لم تُدفع، بيع مؤكد لم يُفوتر).
+        """
+        self.customer = self.wholesale.copy()
+        order = self._order(self.customer, qty=10)
+        order.action_confirm()
+        self.order = order.with_user(self.env.user)
+        done = []
+        for step in steps:
+            if isinstance(step, tuple):
+                self.assertEqual(self._due(self.customer), step, 'بعد: %s' % ', '.join(done))
+                continue
+            self._an_hour_passes()
+            name, *numbers = step.split()
+            getattr(self, '_step_%s' % name)(*map(int, numbers))
+            done.append(step)
+
+    def _an_hour_passes(self):
+        self.env.flush_all()
+        for table, column in self.TIMES.items():
+            self.env.cr.execute(SQL(
+                "UPDATE %(table)s SET %(column)s = %(column)s - INTERVAL '1 hour'",
+                table=SQL.identifier(table), column=SQL.identifier(column)))
+        self.env.invalidate_all()
+
+    def _last_picking(self, kind):
+        return self.order.picking_ids.filtered(
+            lambda picking: picking.state == 'done' and picking.picking_type_code == kind).sorted('id')[-1:]
+
+    def _last_invoice(self):
+        return self.order.invoice_ids.filtered(lambda move: move.move_type == 'out_invoice').sorted('id')[-1:]
+
+    def _step_deliver(self, qty):
+        self._deliver(self.order, qty, backorder=True)
+
+    def _step_take_back(self, qty):
+        self._return_goods(self._last_picking('outgoing'), qty)
+
+    def _step_deliver_again(self, qty):
+        """خرج ما رجع نفسه من جديد."""
+        self._return_goods(self._last_picking('incoming'), qty)
+
+    def _step_exchange(self, qty):
+        """زر "استبدال" في المرتجع: يخرج بدل ما رجع."""
+        picking = self.env['stock.picking'].browse(self._last_picking('incoming').action_exchange()['res_id'])
+        self.assertEqual(picking.move_ids.product_uom_qty, qty)
+        self._validate(picking)
+
+    def _step_invoice(self, qty):
+        self._invoice(self.order, qty)
+
+    def _step_credit(self, qty, price=None):
+        """إشعار دائن عادي من آخر فاتورة."""
+        self._refund(self._last_invoice(), qty, price)
+
+    def _step_correct(self):
+        self._correct(self._last_invoice())
+
+    def _step_post_the_draft(self):
+        self._last_invoice().action_post()
