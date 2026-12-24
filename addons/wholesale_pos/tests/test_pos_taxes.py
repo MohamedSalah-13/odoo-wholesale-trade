@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from odoo.exceptions import UserError
 from odoo.fields import Command
 from odoo.tests import tagged
@@ -251,7 +253,7 @@ class TestPosTaxes(WholesalePosCommon):
         self.assertEqual(self._total_due(), 456)
 
     def test_delivered_goods_stay_owed_after_a_refund_at_the_checkout(self):
-        """صنف يُفوتر حسب المسلَّم: المكتب سلّم 6، والكاشير باع 4 ثم أرجعها. الستة ما زالت عليه."""
+        """صنف يُفوتر حسب المسلَّم: المكتب سلّم 6، والكاشير باع 4 ثم أرجعها وباعها من جديد. الستة ما زالت عليه."""
         self.product.invoice_policy = 'delivery'
         order = self._confirmed()
         picking = order.with_user(self.env.user).picking_ids
@@ -261,6 +263,8 @@ class TestPosTaxes(WholesalePosCommon):
         pos_order = self._sell(self.wholesale, 4, self.cash, sale_order=order)
         self.assertEqual(self._total_due(), 547.2)
         self._sell(self.wholesale, -4, self.cash, refund_of=pos_order)
+        self.assertEqual(self._total_due(), 547.2)
+        self._sell(self.wholesale, 4, self.cash, sale_order=order)
         self.assertEqual(self._total_due(), 547.2)
 
     def test_the_rest_of_a_delivered_order_is_new_debt(self):
@@ -330,6 +334,46 @@ class TestPosTaxes(WholesalePosCommon):
         pos_order = self._sell(self.wholesale, 10, self.cash, sale_order=order)
         self._sell(self.wholesale, -2, self.cash, refund_of=pos_order)
         self.assertEqual(self._total_due(), 0)
+
+    def test_part_of_an_order_returned_then_sold_again(self):
+        """أخذ 5 من 10، فعليه الباقي (456). ما يرجع منها ليس دينًا، ولو بيع من جديد يُباع قبل الباقي."""
+        for with_receipt, returned, sold_again, due in (
+                (True, 5, 5, 456), (True, 2, 1, 456), (True, 2, 5, 182.4), (True, 5, 10, 0),
+                (False, 5, 5, 456)):                                   # بلا إيصال: بزر +/-
+            with self.subTest(with_receipt=with_receipt, returned=returned, sold_again=sold_again):
+                before, order = self._total_due(), self._confirmed()
+                sale = self._sell(self.wholesale, 5, self.cash, sale_order=order)
+                self._sell(self.wholesale, -returned, self.cash, **(
+                    {'refund_of': sale} if with_receipt else {'sale_order': order}))
+                self.assertAlmostEqual(self._total_due() - before, 456)
+                self._sell(self.wholesale, sold_again, self.cash, sale_order=order)
+                self.assertAlmostEqual(self._total_due() - before, due)
+
+    def test_returned_goods_sold_again_on_account_are_new_debt(self):
+        """رجعت 5 من 10، فعليه الخمسة الباقية (456). لو أخذ الراجعة بالآجل يصبح عليه 912."""
+        order = self._confirmed()
+        sale = self._sell(self.wholesale, 5, self.cash, sale_order=order)
+        self._sell(self.wholesale, -5, self.cash, refund_of=sale)
+        self.wholesale.credit_limit = 911
+        self.assertFalse(self._problem(0, order, 5, 456))              # نقدًا
+        self.assertIn('حد الائتمان', self._problem(456, order, 5, 456))
+        self.assertIn('حد الائتمان', self._problem(912, order, 10, 912))
+        self.wholesale.credit_limit = 912
+        self.assertFalse(self._problem(456, order, 5, 456))
+        self.assertFalse(self._problem(912, order, 10, 912))
+        self.assertFalse(self._notes(self._sell(self.wholesale, 5, self.on_account, sale_order=order)))
+        self.assertEqual(self._total_due(), 912)
+        self._close_session()
+        self.assertEqual(self._total_due(), 912)
+
+    def test_saved_order_counts_from_the_time_it_is_paid(self):
+        """طلب حفظه الكاشير أولًا ودفعه العميل آخر الكل: الترتيب بوقت الدفع، وليس برقم الطلب."""
+        order = self._confirmed()
+        saved, sale = (self._sell(self.wholesale, 5, self.cash, sale_order=order) for _ in range(2))
+        refund = self._sell(self.wholesale, -5, self.cash, refund_of=sale)
+        self.assertEqual(self._total_due(), 0)                         # أخذ العشرة، ثم رجعت 5
+        saved.date_order = refund.date_order + timedelta(minutes=1)
+        self.assertEqual(self._total_due(), 456)                       # أخذ 5 ورجعت، ثم أخذ 5
 
     def test_product_tax_reaches_the_screen(self):
         self.product.taxes_id = self.vat_included
