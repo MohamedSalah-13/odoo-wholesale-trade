@@ -55,7 +55,7 @@ class WholesalePosCommon(WholesaleCommon):
         self.env['pos.order'].with_user(self.cashier).sync_from_ui([{
             'uuid': uuid, 'name': 'Order %s' % uuid, 'state': 'paid' if method else 'draft',
             'is_refund': bool(refund_of),
-            'session_id': self.session.id, 'user_id': self.cashier.id, 'partner_id': partner.id,
+            'session_id': self.config.current_session_id.id, 'user_id': self.cashier.id, 'partner_id': partner.id,
             'to_invoice': invoice, 'sequence_number': 1,
             'amount_total': total, 'amount_paid': total if method else 0,
             'amount_tax': total - untaxed, 'amount_return': 0, 'lines': commands,
@@ -92,10 +92,11 @@ class WholesalePosCommon(WholesaleCommon):
         return round(sum(self._due(self.wholesale)), 2)
 
     def _close_session(self):
-        cash = sum(self.session.order_ids.payment_ids.filtered(
+        session = self.config.current_session_id
+        cash = sum(session.order_ids.payment_ids.filtered(
             lambda payment: payment.payment_method_id == self.cash).mapped('amount'))
-        self.session.close_session_from_ui({self.cash.id: cash})
-        self.assertEqual(self.session.state, 'closed')
+        session.close_session_from_ui({self.cash.id: cash})
+        self.assertEqual(session.state, 'closed')
 
     def _problem(self, amount, order=None, qty=0, paid=0, partner=None, pos_order=None):
         """ما تسأله شاشة الكاشير قبل الدفع. order: أمر بيع يحصّل منه qty قطعة قيمتها paid، أو عربونًا (qty=0).
