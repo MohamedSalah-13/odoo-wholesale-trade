@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_customer_debt_list" model="ir.ui.view">
+        <field name="name">wholesale.customer.debt.list</field>
+        <field name="model">wholesale.customer.debt</field>
+        <field name="arch" type="xml">
+            <!-- action: الضغط على السطر يفتح كشف حساب العميل.
+                 limit: الإجمالي أسفل الشاشة يجمع السطور المعروضة فقط، فنعرض أغلب المدينين في صفحة واحدة. -->
+            <list action="action_open_customer_statement" type="object" limit="1000">
+                <header>
+                    <button name="action_print" type="object" string="طباعة" display="always"/>
+                </header>
+                <field name="currency_id" column_invisible="True"/>
+                <field name="partner_id"/>
+                <field name="invoiced" sum="إجمالي السطور المعروضة" options="{'no_symbol': True}"/>
+                <field name="uninvoiced" sum="إجمالي السطور المعروضة" options="{'no_symbol': True}"/>
+                <field name="total" sum="إجمالي السطور المعروضة" options="{'no_symbol': True}" decoration-bf="True"/>
+                <field name="credit_limit" options="{'no_symbol': True}" invisible="state == 'no_limit'"/>
+                <field name="remaining" options="{'no_symbol': True}" invisible="state == 'no_limit'"
+                       decoration-danger="state == 'over'"/>
+                <field name="state" widget="badge" decoration-danger="state == 'over'"
+                       decoration-success="state == 'within'" decoration-warning="state == 'no_limit'"/>
+                <field name="not_due" sum="إجمالي السطور المعروضة" options="{'no_symbol': True}"/>
+                <field name="late_30" sum="إجمالي السطور المعروضة" options="{'no_symbol': True}"/>
+                <field name="late_60" sum="إجمالي السطور المعروضة" options="{'no_symbol': True}"/>
+                <field name="late_90" sum="إجمالي السطور المعروضة" options="{'no_symbol': True}"/>
+                <field name="late_older" sum="إجمالي السطور المعروضة" options="{'no_symbol': True}"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_customer_debt_search" model="ir.ui.view">
+        <field name="name">wholesale.customer.debt.search</field>
+        <field name="model">wholesale.customer.debt</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="partner_id"/>
+                <filter name="over" string="تجاوز الحد" domain="[('state', '=', 'over')]"/>
+                <filter name="no_limit" string="بلا حد" domain="[('state', '=', 'no_limit')]"/>
+                <separator/>
+                <filter name="late" string="عليه متأخر"
+                        domain="['|', '|', '|', ('late_30', '>', 0), ('late_60', '>', 0), ('late_90', '>', 0), ('late_older', '>', 0)]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_customer_debt" model="ir.actions.act_window">
+        <field name="name">ديون العملاء</field>
+        <field name="res_model">wholesale.customer.debt</field>
+        <field name="view_mode">list</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">لا يوجد عميل عليه دين</p>
+        </field>
+    </record>
+
+    <menuitem id="menu_customer_debt" action="action_customer_debt"
+              parent="sale.sale_order_menu" sequence="49"
+              groups="sales_team.group_sale_manager,account.group_account_invoice"/>
+</odoo>

@@ -2,7 +2,6 @@ from collections import defaultdict
 
 from odoo import api, fields, models
 from odoo.exceptions import AccessError
-from odoo.fields import Domain
 
 from .sale_order import IgnoredPosOrder
 
@@ -22,8 +21,6 @@ class ResPartner(models.Model):
         super()._compute_credit_to_invoice()
         company = self.env.company
         customers = self.commercial_partner_id & self
-        if not customers or not company.account_use_credit_limit:
-            return
         # sudo: بائع المبيعات والمحاسب قد لا يملكان صلاحية قراءة طلبات الكاشير.
         payments = self.env['pos.payment'].sudo().search([
             ('payment_method_id.type', '=', 'pay_later'),  # طريقة الدفع "حساب العميل"
@@ -38,8 +35,8 @@ class ResPartner(models.Model):
             customer = payment.pos_order_id.partner_id.commercial_partner_id
             on_account[customer.id] += payment.currency_id._convert(
                 payment.amount, company.currency_id, company, fields.Date.context_today(self))
-        for customer in customers:
-            customer.credit_to_invoice += on_account[customer.id]
+        for customer_id, amount in on_account.items():
+            self.browse(customer_id).credit_to_invoice += amount
 
     def get_pos_credit_problem(self, on_account, config_id, settled=(), order_uuid=False):
         """تستدعيها شاشة الكاشير قبل الدفع. تعيد نص المشكلة أو False.
@@ -90,11 +87,11 @@ class ResPartner(models.Model):
         return '\n'.join(filter(None, problems)) or False
 
     @api.model
-    def _get_open_orders_domain(self):
-        return Domain.OR([
-            super()._get_open_orders_domain(),
+    def _get_open_order_reasons(self):
+        return super()._get_open_order_reasons() + [
             # عربون خُصم من الحساب ثم رُدّ للعميل في الكاشير: عليه من جديد، مع أن أودو يعتبر الأمر منتهيًا.
             [('order_line', 'any', [
                 ('is_downpayment', '=', True), ('pos_order_line_ids.refund_orderline_ids', '!=', False)])],
             # أمر سدّده الطلب المستبعد: منتهٍ عند أودو، ودينه مفتوح في هذا الحساب.
-            [('order_line.pos_order_line_ids.order_id', 'in', IgnoredPosOrder.ids_from_context(self.env))]])
+            [('order_line.pos_order_line_ids.order_id', 'in', IgnoredPosOrder.ids_from_context(self.env))],
+        ]
