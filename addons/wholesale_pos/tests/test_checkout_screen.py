@@ -98,3 +98,81 @@ class TestCheckoutScreen(WholesalePosCommon, HttpCase):
         self.wholesale.credit_limit = 500
         self._order(self.wholesale, qty=10)
         self.assertFalse(self._run_tour('wholesale_cashier_deposit_over_limit'))
+
+    def test_cashier_refund_old_receipt(self):
+        """اشترى زيتين بـ 100 في وردية سابقة، ثم أصبح سعره 80 (جملة). زيت من الإيصال يرجع بـ 100 كما دفعه."""
+        receipt = self._sell(self.retail, 2, self.cash, price=100)
+        self._close_session()
+        self.config.open_ui()
+        self.config.current_session_id.set_opening_control(0, '')
+        self.retail.price_tier = 'wholesale'
+        refund = self._run_tour('wholesale_cashier_refund_old_receipt')
+        self.assertEqual(self._lines(refund), [(self.product, -1, 100)])
+        self.assertEqual(refund.lines.refunded_orderline_id, receipt.lines)
+        self.assertEqual(refund.payment_ids.mapped('amount'), [-100])
+        self.assertFalse(self._notes(refund))
+
+    def test_variant_price(self):
+        """عصير بطعمين: السعر على الصنف كله، والتكلفة لكل طعم وحده."""
+        flavour = self.env['product.attribute'].create({
+            'name': 'الطعم', 'value_ids': [Command.create({'name': name}) for name in ('جوافة', 'مانجو')]})
+        juice = self._product('عصير 1 لتر', available_in_pos=True).product_tmpl_id
+        juice.attribute_line_ids = [Command.create({
+            'attribute_id': flavour.id, 'value_ids': [Command.set(flavour.value_ids.ids)]})]
+        guava, mango = juice.product_variant_ids
+        guava.standard_price, mango.standard_price = 70, 85
+        order = self._run_tour('wholesale_variant_price')
+        self.assertEqual(self._lines(order), [(guava, 1, 90), (mango, 1, 90)])
+
+    def test_lot_price(self):
+        """صنف برقم تشغيلة: أودو يحسب سعره بكود آخر (pos_stock)، ولكل تشغيلة سطر."""
+        # أودو نفسه يشترط صلاحية المخزون على الكاشير الذي يبيع برقم تشغيلة، وإلا رفض السيرفر حفظ البيع.
+        self.cashier.group_ids += self.env.ref('stock.group_stock_user')
+        tuna = self._product('تونة', tracking='lot', available_in_pos=True)
+        order = self._run_tour('wholesale_lot_price')
+        self.assertEqual(self._lines(order), [(tuna, 2, 90), (tuna, 1, 90)])
+        self.assertEqual(order.lines.pack_lot_ids.mapped('lot_name'), ['T1', 'T2'])
+
+    def test_weight_price(self):
+        cheese = self._product(
+            'جبنة رومي', to_weight=True, uom_id=self.env.ref('uom.product_uom_kgm').id, available_in_pos=True)
+        order = self._run_tour('wholesale_weight_price')
+        self.assertEqual(self._lines(order), [(cheese, 1.5, 90)])
+
+    def test_cashier_offline(self):
+        """بدون اتصال بالسيرفر: النقدي يتم، والآجل وتحصيل أمر البيع يُمنعان."""
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        sale_order = self._order(self.wholesale, qty=10)
+        sale_order.action_confirm()
+        orders = self._run_tour('wholesale_cashier_offline').sorted('id')
+        self.assertEqual([self._lines(order) for order in orders], [[(self.product, 10, 80)], [(self.product, 1, 80)]])
+        self.assertEqual(orders.payment_ids.payment_method_id, self.cash)
+        self.assertEqual(orders[0].lines.sale_order_origin_id, sale_order)
+
+    def test_manager_offline(self):
+        """المدير وافق دون أن تعرف الشاشة رصيد العميل. عند عودة الاتصال يسجل السيرفر أنه تجاوز الحد (500)."""
+        self.pos_manager.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        self.wholesale.credit_limit = 500
+        self._order(self.wholesale, qty=10)
+        order = self._run_tour('wholesale_manager_offline', self.pos_manager)
+        self.assertEqual(order.payment_ids.mapped(lambda payment: (payment.payment_method_id, payment.amount)),
+                         [(self.on_account, 800)])
+        self.assertIn('حد الائتمان', self._notes(order).body)
+
+    def test_cashier_qr_payment(self):
+        """رمز QR الأوروبي يأتي مع أودو لكنه يشترط اليورو، فنتخطى هذا الشرط وحده. وباقي الخطوات أودو كما هو."""
+        self.patch(self.registry['res.partner.bank'], '_get_error_messages_for_qr', lambda *args: None)
+        account = self.env['res.partner.bank'].create({
+            'account_number': 'BE15001559627230', 'partner_id': self.env.company.partner_id.id})
+        journal = self.env['account.journal'].create({
+            'name': 'QR', 'code': 'QR', 'type': 'bank', 'bank_account_id': account.id})
+        qr = self.env['pos.payment.method'].create({
+            'name': 'QR', 'type': 'bank', 'journal_id': journal.id,
+            'payment_method_type': 'bank_qr_code', 'qr_code_method': 'sct_qr'})
+        self.config.write({
+            'payment_method_ids': [Command.link(qr.id)],
+            'use_fast_payment': True, 'fast_payment_method_ids': [Command.set(qr.ids)]})
+        order = self._run_tour('wholesale_cashier_qr_payment')
+        self.assertEqual(self._lines(order), [(self.product, 1, 75)])
+        self.assertCountEqual(order.payment_ids.mapped(lambda payment: (payment.payment_method_id, payment.amount)),
+                              [(qr, 60), (self.cash, 15)])

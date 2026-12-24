@@ -2,27 +2,40 @@
 // نستخدم خطوات أودو الجاهزة (ProductScreen وغيرها)، فلو غيّر أودو شكل الشاشة غيّرها معه.
 // الأسعار من tests/common.py. الزيت: التكلفة 70، القطاعي 100، نص الجملة 90، الجملة 80.
 
+/* global posmodel */
+
 import { registry } from "@web/core/registry";
+import { delay } from "@web/core/utils/concurrency";
 import * as Dialog from "@point_of_sale/../tests/generic_helpers/dialog_util";
+import * as Offline from "@point_of_sale/../tests/generic_helpers/offline_util";
 import * as Order from "@point_of_sale/../tests/generic_helpers/order_widget_util";
 import * as Chrome from "@point_of_sale/../tests/pos/tours/utils/chrome_util";
 import * as FeedbackScreen from "@point_of_sale/../tests/pos/tours/utils/feedback_screen_util";
 import * as PaymentScreen from "@point_of_sale/../tests/pos/tours/utils/payment_screen_util";
+import * as ProductConfigurator from "@point_of_sale/../tests/pos/tours/utils/product_configurator_util";
 import * as ProductScreen from "@point_of_sale/../tests/pos/tours/utils/product_screen_util";
+import * as TicketScreen from "@point_of_sale/../tests/pos/tours/utils/ticket_screen_util";
 import * as PosSale from "@pos_sale/../tests/tours/utils/pos_sale_utils";
+import * as Lots from "@pos_stock/../tests/pos/tours/utils/product_screen_util";
 
 const OIL = "زيت 1 لتر";
 const SUGAR = "سكر 1 كيلو";
 const DELIVERY = "توصيل";
+const JUICE = "عصير 1 لتر";
+const TUNA = "تونة";
+const CHEESE = "جبنة رومي";
 const BELOW_COST = "أصناف سعرها أقل من التكلفة: ";
+const ORDER_NOT_CHECKED = "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من أسعار أمر البيع.";
+const LIMIT_NOT_CHECKED = "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من حد ائتمان العميل.";
 
 const add = (product) => ProductScreen.clickDisplayedProduct(product);
 const press = (...keys) => ProductScreen.clickNumpad(...keys);
 const typePrice = (price) => press("Price", ...price, "Qty");
 const typeDiscount = (percent) => press("%", ...percent, "Qty");
-const chooseCustomer = (name) => [
+// isOnline = false: يبحث في عملاء الشاشة فقط، دون أن يسأل السيرفر.
+const chooseCustomer = (name, isOnline = true) => [
     ProductScreen.clickPartnerButton(),
-    ProductScreen.clickCustomer(name),
+    ProductScreen.clickCustomer(name, isOnline),
     ProductScreen.customerIsSelected(name),
 ];
 // price: قيمة السطر كله، أي السعر × الكمية.
@@ -38,6 +51,44 @@ const backToLine = (product) => [
     ProductScreen.clickLine(product),
 ];
 const isSold = () => [FeedbackScreen.isShown(), FeedbackScreen.isContinueEnabled()];
+
+const addVariant = (variant) => [
+    add(JUICE),
+    ProductConfigurator.pickRadio(variant),
+    Dialog.confirm("Add"),
+    Dialog.isNot(),
+];
+const variantIs = (attributeLine, price) =>
+    Order.hasLine({ productName: JUICE, attributeLine, quantity: "1", price });
+const addLot = (product, lot) => [add(product), Lots.enterLotNumber(lot, "lot"), Dialog.isNot()];
+
+// true: بلا رسالة أودو العامة عن انقطاع الاتصال، لأننا نختبر رسائلنا.
+const disconnect = () => Offline.setOfflineMode(true);
+const reconnect = () => [
+    {
+        // أودو يعلن انقطاع الاتصال للمتصفح بعد البيع بلحظة. لو أعدنا الاتصال قبلها يفشل الاختبار بلا سبب.
+        content: "انتهى أودو من إعلان انقطاع الاتصال",
+        trigger: "body",
+        run: () => delay(300),
+    },
+    Offline.setOnlineMode(),
+    // أودو يرسل بنفسه ما بيع بدون اتصال. ننتظر وصوله، ثم يراجعه الاختبار على السيرفر.
+    {
+        content: "وصلت الطلبات المدفوعة للسيرفر",
+        trigger: "body",
+        timeout: 30000,
+        run: ({ waitUntil }) =>
+            waitUntil(() => !posmodel.models["pos.order"].some((order) => order.isUnsyncedPaid), {
+                timeout: 25000,
+            }),
+    },
+];
+// الكاشير يسأل العميل ثم يؤكد بيده أن المبلغ وصل. أودو لا يتأكد من البنك.
+const customerPaysQr = (amount) => [
+    PaymentScreen.qrPopupIsShown(amount),
+    Dialog.confirm("Confirm"),
+    PaymentScreen.qrPopupIsNotShown(),
+];
 
 // الكاشير: رسالة منع بلا زر للمتابعة، ويبقى الطلب كما هو.
 const isRefused = (problem) => [
@@ -202,4 +253,143 @@ addTour(
     PosSale.downPaymentFirstOrder("+10"),
     pay("Cash"),
     isRefused("حد الائتمان")
+);
+
+addTour(
+    "wholesale_cashier_refund_old_receipt",
+    ProductScreen.clickRefund(),
+    TicketScreen.selectOrderByPrice("200.00"),
+    press("1"),
+    TicketScreen.toRefundTextContains("1"),
+    TicketScreen.confirmRefund(),
+    PaymentScreen.isShown(),
+    PaymentScreen.clickBackToProductScreen(),
+    ProductScreen.customerIsSelected("عميل قطاعي"),
+    // الشاشة تكتب السالب في الكمية والإجمالي، لا في قيمة السطر.
+    lineIs(OIL, "-1", "100.00"),
+    Order.hasTotal("-100.00"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_variant_price",
+    addVariant("جوافة"),
+    variantIs("جوافة", "100.00"),
+    chooseCustomer("عميل جملة"),
+    variantIs("جوافة", "80.00"),
+    addVariant("مانجو"),
+    variantIs("مانجو", "80.00"),
+    // تكلفة المانجو وحدها أعلى من سعر الجملة.
+    pay("Cash"),
+    isRefused(BELOW_COST + JUICE + " (مانجو)"),
+    PaymentScreen.clickBackToProductScreen(),
+    chooseCustomer("عميل نص جملة"),
+    variantIs("جوافة", "90.00"),
+    variantIs("مانجو", "90.00"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_lot_price",
+    addLot(TUNA, "T1"),
+    press("2"),
+    lineIs(TUNA, "2", "200.00"),
+    chooseCustomer("عميل جملة"),
+    lineIs(TUNA, "2", "160.00"),
+    // كل تشغيلة في سطر، والسعر يتغير في السطرين معًا.
+    addLot(TUNA, "T2"),
+    lineIs(TUNA, "1", "80.00"),
+    chooseCustomer("عميل نص جملة"),
+    lineIs(TUNA, "2", "180.00"),
+    lineIs(TUNA, "1", "90.00"),
+    // 90 بعد خصم 30% = 63
+    typeDiscount("30"),
+    pay("Cash"),
+    isRefused(BELOW_COST + TUNA),
+    backToLine(TUNA),
+    typeDiscount("0"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_weight_price",
+    add(CHEESE),
+    press("1", ".", "5"),
+    lineIs(CHEESE, "1.5", "150.00"),
+    chooseCustomer("عميل جملة"),
+    lineIs(CHEESE, "1.5", "120.00"),
+    chooseCustomer("عميل نص جملة"),
+    lineIs(CHEESE, "1.5", "135.00"),
+    typeDiscount("30"),
+    pay("Cash"),
+    isRefused(BELOW_COST + CHEESE),
+    backToLine(CHEESE),
+    typeDiscount("0"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_cashier_offline",
+    // أمر بيع مؤكد بسعره العادي: لا يمنعه إلا انقطاع الاتصال، ويتم بمجرد عودته.
+    PosSale.settleNthOrder(1),
+    lineIs(OIL, "10", "800.00"),
+    disconnect(),
+    pay("Cash"),
+    isRefused(ORDER_NOT_CHECKED),
+    reconnect(),
+    PaymentScreen.clickValidate(),
+    isSold(),
+    FeedbackScreen.clickNextOrder(),
+    // طلب جديد كله بدون اتصال: الآجل يُمنع، والنقدي يتم.
+    disconnect(),
+    chooseCustomer("عميل جملة", false),
+    add(OIL),
+    lineIs(OIL, "1", "80.00"),
+    pay("Customer Account"),
+    isRefused(LIMIT_NOT_CHECKED),
+    PaymentScreen.clickPaymentlineDelButton("Customer Account", "80.00"),
+    PaymentScreen.clickPaymentMethod("Cash"),
+    PaymentScreen.clickValidate(),
+    isSold(),
+    reconnect()
+);
+
+addTour(
+    "wholesale_manager_offline",
+    PosSale.settleNthOrder(1),
+    lineIs(OIL, "10", "800.00"),
+    disconnect(),
+    pay("Customer Account"),
+    managerAnswers("رجوع", ".btn-secondary", ORDER_NOT_CHECKED, LIMIT_NOT_CHECKED),
+    PaymentScreen.isShown(),
+    PaymentScreen.clickValidate(),
+    managerAnswers("متابعة البيع", ".btn-primary"),
+    isSold(),
+    reconnect()
+);
+
+addTour(
+    "wholesale_cashier_qr_payment",
+    add(OIL),
+    typePrice("60"),
+    ProductScreen.clickFastPaymentButton("QR"),
+    customerPaysQr("60.00"),
+    isRefused(BELOW_COST + OIL),
+    // العميل دفع فعلًا، فدفعته باقية. يصحح الكاشير السعر ويأخذ الفرق فقط.
+    typePrice("75"),
+    pay("Cash"),
+    isSold(),
+    FeedbackScreen.clickNextOrder(),
+    // ومن شاشة الدفع يصدّق أودو الطلب وحده بعد QR، فتمنعه القاعدة نفسها.
+    add(OIL),
+    typePrice("60"),
+    ProductScreen.clickPayButton(),
+    PaymentScreen.clickPaymentMethod("QR"),
+    customerPaysQr("60.00"),
+    isRefused(BELOW_COST + OIL),
+    PaymentScreen.isShown()
 );
