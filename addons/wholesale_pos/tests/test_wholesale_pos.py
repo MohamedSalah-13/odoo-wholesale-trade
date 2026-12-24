@@ -168,10 +168,6 @@ class TestWholesalePos(WholesalePosCommon):
         below_cost = self._notes(self._sell(self.wholesale, 1, self.cash, price=60))
         self.assertIn('أقل من التكلفة', below_cost.body)
 
-    def _below_cost(self, order, *pos_lines, pos_order=None):
-        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
-        return order.with_user(self.cashier).get_pos_below_cost_problem(pos_lines, pos_order and pos_order.uuid)
-
     def test_quotation_below_cost_is_not_confirmed_by_a_deposit(self):
         """عرض سعر بـ 60 (التكلفة 70)، والكاشير أخذ عليه عربونًا: العرض كله يتأكد بعد الدفع."""
         order = self._order(self.wholesale, qty=10, price_unit=60)
