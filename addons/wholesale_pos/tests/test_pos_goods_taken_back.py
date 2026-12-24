@@ -32,6 +32,13 @@ class TestPosGoodsTakenBack(WholesalePosCommon):
         }).action_apply_discount()
         return order, *order.order_line.sorted('price_unit', reverse=True)
 
+    def _with_old_goods(self):
+        """أمر مؤكد: 10 جديدة، و4 يأخذها المحل من العميل. يعيد (الطلب، سطر الجديدة، سطر القديمة)."""
+        order = self._order(self.wholesale, qty=10)
+        order.order_line = [Command.create({'product_id': self.product.id, 'product_uom_qty': -4})]
+        order.action_confirm()
+        return order, *order.order_line
+
     def test_inflated_return_does_not_hide_a_loss(self):
         """10 قطع بـ 80 وقطعة راجعة بـ 200: الصافي 60 للقطعة، والتكلفة 70."""
         note = self._note((self.product, 10, 80), (self.product, -1, 200))
@@ -96,6 +103,25 @@ class TestPosGoodsTakenBack(WholesalePosCommon):
         self.assertIn('أقل من التكلفة', self._below_cost(order, (returned, 1, 69)))
         self.assertIn('أصناف راجعة', self._notes(self._sell_lines(self.wholesale, self.cash, [
             (self.product, 10, 80, order.order_line[0]), (self.product, -2, 200, order.order_line[1])], order)).body)
+
+    def test_goods_the_shop_takes_twice(self):
+        """أخذ المحل 2 من الأربعة (فأصبح على العميل 640) وردّهما ثم أخذهما: لا دين جديد."""
+        self.wholesale.credit_limit = 640
+        order, new, old = self._with_old_goods()
+        for qty in (-2, 2, -2):
+            pos_order = self._sell_lines(self.wholesale, self.cash, [(self.product, qty, 80, old)], order)
+            self.assertFalse(self._notes(pos_order))                   # ما توقعته الشاشة قبل الدفع
+            self.assertEqual(self._total_due(), 640)
+
+    def test_goods_the_shop_takes_after_the_order_is_paid(self):
+        """أخذ العميل الجديدة ودفع ثمنها، ثم جاء بالأربعة القديمة وأخذ ثمنها: ليس عليه دين من هذا الأمر."""
+        self.wholesale.credit_limit = 480
+        order, new, old = self._with_old_goods()
+        self._sell_lines(self.wholesale, self.cash, [(self.product, 10, 80, new)], order)
+        self._sell(self.wholesale, 5, self.on_account)                 # بيعة أخرى بـ 400
+        pos_order = self._sell_lines(self.wholesale, self.cash, [(self.product, -4, 80, old)], order)
+        self.assertFalse(self._notes(pos_order))
+        self.assertEqual(self._total_due(), 400)
 
     def test_order_discount_raised_at_the_checkout(self):
         """الخصم 16، والكاشير كتب مكانه 300: الصافي 50 للقطعة."""

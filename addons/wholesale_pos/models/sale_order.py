@@ -1,5 +1,6 @@
 import math
 from collections import defaultdict
+from itertools import accumulate
 
 from odoo import api, models
 from odoo.exceptions import AccessError
@@ -80,6 +81,9 @@ class SaleOrder(models.Model):
         pos_lines: (رقم سطر أمر البيع أو False للعربون، الكمية، القيمة بالضريبة).
         """
         self.ensure_one()
+        if self.env.context.get('wholesale_payments_edited'):
+            # بيعة محفوظة يتغير دفعها فقط، وقد يكون بعدها مرتجع منها: نحسب الدين بدونها ثم معها.
+            return self._get_open_debt() - self.with_context(wholesale_ignored_pos_order=None)._get_open_debt()
         cleared, qty_by_line = 0.0, defaultdict(float)
         for line_id, qty, amount in pos_lines:
             line = self.order_line.filtered(lambda line: line.id == line_id and not line.is_downpayment)
@@ -88,12 +92,18 @@ class SaleOrder(models.Model):
             else:
                 cleared += amount
         for line, qty in qty_by_line.items():
+            # ما رجع في الكاشير يُباع قبل باقي الأمر. هذه بضاعة جديدة، وليست سدادًا لما عليه.
+            sold, new_goods = line._get_pos_quantities()
             if line._is_only_delivered_owed():
-                # أودو يُخرج من المخزن ما لم يُسلَّم أولًا. هذه بضاعة جديدة، وليست سدادًا لما استلمه.
-                qty -= max(min(qty, line.product_uom_qty - line.qty_delivered), 0)
+                # وهنا أودو يُخرج من المخزن ما لم يُسلَّم أولًا، ومنه ما رجع.
+                new_goods = line.product_uom_qty - line.qty_delivered
+            if line._is_same_direction(qty) and line._is_same_direction(new_goods):
+                qty -= min(qty, new_goods, key=abs)
             if line._is_same_direction(qty):
                 cleared += min(qty, line._get_open_qty(), key=abs) * line.price_total / line.product_uom_qty
-        return min(cleared, self._get_open_debt())
+        # المجموع قد يكون بالسالب: سدد العميل ما عليه، وبقيت بضاعة سيأخذها منه المحل. أخذها لا يصنع دينًا.
+        open_amount = sum(line._get_open_amount() for line in self.order_line)
+        return self._get_open_debt() - max(open_amount - cleared, 0.0)
 
 
 class SaleOrderLine(models.Model):
@@ -126,24 +136,33 @@ class SaleOrderLine(models.Model):
         return labels
 
     def _get_lines_sold_in_pos(self):
-        """سطور الكاشير التي تم بيعها فعلًا. أودو يحسب معها المحفوظ والملغي، فيختفي دين حقيقي."""
+        """سطور الكاشير التي تمت فعلًا، بيعًا ومرتجعًا. أودو يحسب معها المحفوظ والملغي، فيختفي دين حقيقي."""
         # sudo: بائع المبيعات لا يملك صلاحية قراءة طلبات الكاشير.
         pos_lines = self.sudo().pos_order_line_ids
-        if self.is_downpayment:
-            pos_lines |= pos_lines.refund_orderline_ids      # عربون رُدّ للعميل
+        # المرتجع مربوط بسطر الكاشير الذي رجع، وليس بسطر أمر البيع.
+        pos_lines |= pos_lines.refund_orderline_ids
         ignored_ids = IgnoredPosOrder.ids_from_context(self.env)
         return pos_lines.filtered(
             lambda pos_line: pos_line.order_id.state in SOLD_STATES and pos_line.order_id.id not in ignored_ids)
 
+    def _get_pos_quantities(self):
+        """(أقصى كمية من السطر أخذها العميل من الكاشير في وقت واحد، ما رجع منها ولم يُبع من جديد).
+        مثال: باع 5 ورجعت ثم باعها = (5، 0) وليس 10، لأنها البضاعة نفسها وباقي الأمر لم يخرج.
+        """
+        pos_lines = self._get_lines_sold_in_pos().sorted(lambda line: (line.order_id.date_order, line.id))
+        # ما مع العميل بعد كل بيعة أو مرتجع، ويبدأ من صفر.
+        held = list(accumulate((self._convert_qty(self, line.qty, 'p2s') for line in pos_lines), initial=0.0))
+        most = max(held, key=lambda qty: qty * self.product_uom_qty)      # الضرب: سطر الأمر نفسه قد يكون بالسالب
+        return most, most - held[-1]
+
     def _get_done_qty(self):
         # بالكمية وليس بالقيمة: الخصم في الكاشير لا يترك دينًا لا يمكن سداده.
-        sold = (self._convert_qty(self, pos_line.qty, 'p2s') for pos_line in self._get_lines_sold_in_pos())
-        return super()._get_done_qty() + sum(qty for qty in sold if self._is_same_direction(qty))
+        sold, returned = self._get_pos_quantities()
+        return super()._get_done_qty() + sold
 
     def _get_returned_qty(self):
-        refunds = self._get_lines_sold_in_pos().refund_orderline_ids.filtered(
-            lambda pos_line: pos_line.order_id.state in SOLD_STATES)
-        return super()._get_returned_qty() - sum(self._convert_qty(self, line.qty, 'p2s') for line in refunds)
+        sold, returned = self._get_pos_quantities()
+        return super()._get_returned_qty() + returned
 
     def _get_open_amount(self):
         amount = super()._get_open_amount()

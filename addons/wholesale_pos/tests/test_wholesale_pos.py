@@ -86,6 +86,30 @@ class TestWholesalePos(WholesalePosCommon):
         self.assertEqual(self._total_due(), 800)
         self.assertIn('حد الائتمان', self._notes(pos_order).body)
 
+    def test_payment_changed_after_a_return(self):
+        """باع 5 من 10 ورجعت، ثم باعها مرة أخرى، وكله نقدًا. في كل خطوة عليه الباقي فقط (400).
+        لو تغيّر دفع بيعة منهما إلى "حساب العميل" يصبح عليه 800.
+        """
+        order = self._order(self.wholesale, qty=10)
+        order.action_confirm()
+        first = self._sell(self.wholesale, 5, self.cash, sale_order=order)
+        self._sell(self.wholesale, -5, self.cash, refund_of=first)
+
+        def check(sale):
+            self.assertEqual(self._total_due(), 400)
+            self.wholesale.credit_limit = 799
+            self.assertIn('حد الائتمان', self._problem(400, order, qty=5, paid=400, pos_order=sale))
+            self.wholesale.credit_limit = 800
+            self.assertFalse(self._problem(400, order, qty=5, paid=400, pos_order=sale))
+
+        check(first)
+        again = self._sell(self.wholesale, 5, self.cash, sale_order=order)
+        check(first)
+        check(again)
+        self._change_payment(again, (self.on_account, 400))
+        self.assertFalse(self._notes(again))
+        self.assertEqual(self._total_due(), 800)
+
     def test_order_line_without_a_product(self):
         """أودو 20 يسمح بسطر بلا صنف مثل "مصاريف نقل": ليس له تكلفة، ويُحصَّل مع الطلب."""
         order = self._order(self.wholesale, qty=10)
@@ -217,6 +241,11 @@ class TestWholesalePos(WholesalePosCommon):
         self.assertFalse(self._below_cost(order, (line, 10, 600)))
         self.assertIn('أقل من التكلفة', self._below_cost(order, (line, 11, 660)))
         self.assertIn('أقل من التكلفة', self._below_cost(order, (line, 10, 600), (line, 1, 60)))
+        sale = self._sell(self.wholesale, 4, self.cash, price=60, sale_order=order)
+        self.assertFalse(self._below_cost(order, (line, 6, 360)))
+        self.assertIn('أقل من التكلفة', self._below_cost(order, (line, 7, 420)))
+        # الأربعة رجعت وبيعت من جديد: لا تأخذ من الستة الباقية.
+        self._sell(self.wholesale, -4, self.cash, price=60, refund_of=sale)
         self._sell(self.wholesale, 4, self.cash, price=60, sale_order=order)
         self.assertFalse(self._below_cost(order, (line, 6, 360)))
         self.assertIn('أقل من التكلفة', self._below_cost(order, (line, 7, 420)))
