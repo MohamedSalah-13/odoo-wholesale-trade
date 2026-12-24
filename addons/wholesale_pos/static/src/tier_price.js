@@ -26,6 +26,20 @@ function priceFor(order, compute) {
     }
 }
 
+// سعر البرنامج لعميل الطلب، حتى لو كتب الكاشير في السطر سعرًا آخر بيده.
+export function getCustomerPrice(line, quantity) {
+    const { order_id: order, product_id: product } = line;
+    return priceFor(order, () =>
+        product.product_tmpl_id.getPrice(
+            order.pricelist_id,
+            quantity,
+            line.getPriceExtra(),
+            false,
+            product
+        )
+    );
+}
+
 function getTierPrice(product) {
     const order = orderBeingPriced || getOpenOrder();
     const field = TIER_PRICE_FIELD[order?.partner_id?.price_tier];

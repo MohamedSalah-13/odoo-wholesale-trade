@@ -1,3 +1,4 @@
+import math
 from collections import defaultdict
 
 from odoo import api, models
@@ -26,13 +27,11 @@ SOLD_STATES = ('paid', 'done')
 class SaleOrder(models.Model):
     _inherit = 'sale.order'
 
-    def _check_wholesale_rules(self):
-        """عرض السعر المدفوع من الكاشير يؤكده أودو بعد الدفع. القواعد طُبقت في شاشة الكاشير
-        قبل الدفع، ورفض التأكيد الآن يعني فلوسًا في الدرج بلا طلب محفوظ.
+    def _skip_wholesale_rules(self):
+        """بيعة الكاشير تؤكد عرض السعر أو تعدّل أمر البيع بعد الدفع. القواعد طُبقت في شاشة الكاشير
+        قبل الدفع، والرفض الآن يعني فلوسًا في الدرج بلا طلب محفوظ.
         """
-        if self.env.context.get('wholesale_paid_in_pos') is PAID_IN_POS:
-            return
-        super()._check_wholesale_rules()
+        return self.env.context.get('wholesale_paid_in_pos') is PAID_IN_POS or super()._skip_wholesale_rules()
 
     @api.depends('order_line.pos_order_line_ids.order_id.state')
     def _compute_amount_unpaid(self):
@@ -51,25 +50,30 @@ class SaleOrder(models.Model):
         if not self.env.user.has_group('point_of_sale.group_pos_user'):
             raise AccessError('هذه الخاصية للكاشير فقط.')
         self.check_access('read')
-        return self.with_context(
-            **self.env['pos.order']._get_ignore_context(order_uuid))._get_pos_below_cost_problem(pos_lines)
+        problems = self.with_context(
+            **self.env['pos.order']._get_ignore_context(order_uuid))._get_pos_loss_problems(pos_lines)
+        return '\n'.join(problems) or False
 
-    def _get_pos_below_cost_problem(self, pos_lines):
-        # sudo: الكاشير لا يرى أوامر بيع زملائه، والنتيجة رسالة فقط.
-        orders = self.sudo()
-        # عرض السعر يتأكد كله بعد الدفع، حتى لو دُفع عربون فقط ولم تظهر أصنافه في الشاشة.
-        below_cost = self.env['sale.order.line'].sudo().union(*(
-            order._get_below_cost_lines() for order in orders if order.state in ('draft', 'sent')))
+    def _get_pos_loss_problems(self, pos_lines):
         sold = defaultdict(list)
         for line_id, *values in pos_lines:
             sold[line_id].append(values)
-        settled = orders.order_line.filtered(lambda line: line.id in sold)
-        for line in settled & orders._get_goods_lines():
-            has_discount = any(other._is_order_discount() for other in settled & line.order_id.order_line)
-            if line._is_pos_sale_below_cost(sold[line.id], has_discount):
-                below_cost |= line
-        return bool(below_cost) and 'أصناف سعرها أقل من التكلفة: %s' % '، '.join(
-            below_cost.product_id.mapped('display_name'))
+        labels = []
+        # sudo: الكاشير لا يرى أوامر بيع زملائه، والنتيجة رسالة فقط.
+        for order in self.sudo():
+            if order.state in ('draft', 'sent'):
+                # عرض السعر يتأكد كله بعد الدفع، حتى لو دُفع عربون فقط ولم تظهر أصنافه في الشاشة.
+                labels += [line._get_loss_label() for line, loss in order._get_losses().items() if loss > 0]
+            in_pos = order.order_line.filtered(lambda line: line.id in sold)
+            goods, discounts = in_pos & order._get_goods_lines(), in_pos & order._get_order_discount_lines()
+            discount = sum(amount for line in discounts for qty, amount in sold[line.id])
+            goods_total = goods and order._get_goods_total()
+            if discount < 0 and not goods_total:
+                # خصم بلا أصناف يُخصم منها: المحل يدفع للعميل.
+                labels += [line._get_loss_label() for line in discounts]
+            for line in goods:
+                labels += line._get_pos_losses(sold[line.id], discount / goods_total if goods_total else 0)
+        return self.env['sale.order.line']._describe_losses(labels)
 
     def _get_debt_cleared_in_pos(self, pos_lines):
         """كم ينقص دين هذا الطلب لو بيعت سطور الكاشير هذه. الزيادة على المطلوب لا تنقص شيئًا.
@@ -95,27 +99,31 @@ class SaleOrder(models.Model):
 class SaleOrderLine(models.Model):
     _inherit = 'sale.order.line'
 
-    def _is_pos_sale_below_cost(self, pos_lines, has_discount):
-        """pos_lines: (الكمية، القيمة قبل الضريبة) لسطور الكاشير التي تبيع هذا السطر.
-        has_discount: خصم الطلب كله معهم في الكاشير، فنطرح نصيب القطعة منه.
+    def _get_pos_losses(self, pos_lines, discount_rate):
+        """خسائر بيع هذا السطر في الكاشير، انظر _get_loss_label. pos_lines: (الكمية، القيمة قبل الضريبة).
+        discount_rate: خصم الطلب الذي معهم في الكاشير ÷ قيمة أصناف الطلب، بالسالب. مثال: -0.02.
         """
         self.ensure_one()
-        if not self.product_id:
-            return False                                      # مثل "مصاريف نقل": ليس له تكلفة
-        limit = self._get_unit_cost(self.product_id.uom_id)
+        share, piece = self.order_id._get_discount_share(), self.product_id.uom_id
         pieces = self._convert_qty(self, self.product_uom_qty, 's2p')
-        if not limit or pieces <= 0:
-            return False
-        price = self.price_subtotal / pieces
-        net_price = price * self.order_id._get_discount_share()
+        price = self.price_subtotal / pieces if pieces else 0.0
         sold_qty = self._convert_qty(self, sum(qty for qty, amount in pos_lines), 'p2s')
-        if self.state == 'sale' and self.product_uom_id.compare(sold_qty, self._get_open_qty()) <= 0:
-            # مدير المبيعات وافق على هذا السعر لهذه الكمية ولو كان خسارة. قرش لفرق التقريب.
-            limit = min(limit, net_price - self.currency_id.rounding)
-        discount = price - net_price if has_discount else 0
-        return any(
-            qty > 0 and self.currency_id.compare_amounts(amount / qty - discount, limit) < 0
-            for qty, amount in pos_lines)
+        is_approved = self.state == 'sale' and self.product_uom_id.compare(
+            abs(sold_qty), abs(self._get_open_qty())) <= 0
+        labels = []
+        for qty, amount in pos_lines:
+            if not qty:
+                continue
+            limits = [self._get_unit_cost(piece) if qty > 0
+                      else self.product_uom_id._compute_price(self._get_return_price(1 + discount_rate), piece)]
+            if is_approved and self._is_same_direction(qty):
+                # مدير المبيعات وافق على هذا السعر لهذه الكمية ولو كان خسارة. قرش لفرق التقريب.
+                limits.append(price * share - math.copysign(self.currency_id.rounding, qty))
+            net_price = amount / qty + price * discount_rate
+            # خسارة لو تجاوز كل الحدود: بيع بأقل منها، أو راجع بأعلى منها.
+            if all(self.currency_id.compare_amounts(net_price, limit) * qty < 0 for limit in limits):
+                labels.append(self._get_loss_label(qty))
+        return labels
 
     def _get_lines_sold_in_pos(self):
         """سطور الكاشير التي تم بيعها فعلًا. أودو يحسب معها المحفوظ والملغي، فيختفي دين حقيقي."""

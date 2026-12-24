@@ -9,8 +9,19 @@ import { ask } from "@point_of_sale/app/utils/make_awaitable_dialog";
 import OrderPaymentValidation from "@point_of_sale/app/utils/order_payment_validation";
 import { PaymentScreen } from "@point_of_sale/app/screens/payment_screen/payment_screen";
 import { PosStore } from "@point_of_sale/app/services/pos_store";
+import { getCustomerPrice } from "@wholesale_pos/tier_price";
+
+// نوع الخسارة ← نص المشكلة، كما في LOSS_PROBLEMS على السيرفر.
+const LOSS_PROBLEMS = {
+    sold: "أصناف سعرها أقل من التكلفة: ",
+    returned: "أصناف راجعة بسعر أعلى من سعر بيعها للعميل: ",
+    discount: "خصم يحتاج موافقة المدير: ",
+};
 
 const isCombo = (line) => line.combo_parent_id || line.combo_line_ids?.length;
+// خصم أضافه أودو بنفسه من pos_discount أو pos_loyalty، لو رُكّب أحدهما.
+const isProgramDiscount = (line) => line.isGlobalDiscountLine() || line.is_reward_line;
+const getNetPrice = (line) => line.price_unit * (1 - line.getDiscount() / 100);
 const isManager = (pos) => pos.accessRight.cashier?._role === "manager";
 
 patch(PosStore.prototype, {
@@ -57,7 +68,7 @@ patch(OrderPaymentValidation.prototype, {
 
     async _checkWholesaleRules() {
         const problems = [
-            this._getBelowCostProblem(),
+            this._getLossProblem(),
             await this._getSaleOrdersProblem(),
             await this._getCreditProblem(),
         ].filter(Boolean);
@@ -80,20 +91,46 @@ patch(OrderPaymentValidation.prototype, {
         return false;
     },
 
-    _getBelowCostProblem() {
-        const names = this.order.lines
-            .filter((line) => {
-                const cost = line.product_id.standard_price;
-                // سطور أوامر البيع يفحصها السيرفر في _getSaleOrdersProblem.
-                if (line.qty <= 0 || !cost || isCombo(line) || line.sale_order_line_id) {
-                    return false;
-                }
-                // سعر الوحدة بعد الخصم وقبل الضريبة.
-                const difference = line.unitPrices.total_excluded - cost;
-                return difference < 0 && !floatIsZero(difference, this.pos.currency.decimal_places);
+    _getLossProblem() {
+        const losses = this.order.lines.map((line) => [this._getLossKind(line), line]);
+        return Object.entries(LOSS_PROBLEMS)
+            .map(([kind, text]) => {
+                const lines = losses.filter(([lineKind]) => lineKind === kind);
+                const names = new Set(lines.map(([, line]) => line.product_id.display_name));
+                return names.size && text + [...names].join("، ");
             })
-            .map((line) => line.product_id.display_name);
-        return names.length && `أصناف سعرها أقل من التكلفة: ${[...new Set(names)].join("، ")}`;
+            .filter(Boolean)
+            .join("\n");
+    },
+
+    // نوع الخسارة في سطر أضافه الكاشير بنفسه، أو false. القاعدة نفسها في pos_order_line.py على السيرفر.
+    _getLossKind(line) {
+        // الكومبو وأزرار الخصم الجاهزة: انظر الحدود في README. وسطور أوامر البيع يفحصها السيرفر.
+        if (!line.qty || isCombo(line) || isProgramDiscount(line) || line.sale_order_origin_id) {
+            return false;
+        }
+        const isMore = (price, limit) =>
+            price > limit && !floatIsZero(price - limit, this.pos.currency.decimal_places);
+        if (line.qty > 0) {
+            // سعر الوحدة بعد الخصم وقبل الضريبة.
+            return isMore(line.product_id.standard_price, line.unitPrices.total_excluded) && "sold";
+        }
+        if (line.refunded_orderline_id) {
+            return false; // مرتجع من إيصال قديم: بسعره يوم البيع
+        }
+        // الخدمة لا ترجع للمحل، فالكمية السالبة منها خصم.
+        const isGoods = line.product_id.type === "consu";
+        const limit = isGoods ? this._getReturnPrice(line) : 0;
+        return isMore(getNetPrice(line), limit) && (isGoods ? "returned" : "discount");
+    },
+
+    // أعلى سعر نقبل به قطعة راجعة: سعر العميل، أو أقل سعر بيعت به في الطلب نفسه. وقرش للتقريب.
+    _getReturnPrice(line) {
+        const sold = this.order.lines.filter(
+            (other) => other.qty > 0 && other.product_id.id === line.product_id.id && !isCombo(other)
+        );
+        const prices = [getCustomerPrice(line, Math.abs(line.qty)), ...sold.map(getNetPrice)];
+        return Math.min(...prices) + this.pos.currency.rounding;
     },
 
     // الرصيد وعروض الأسعار تتغير من أكثر من جهاز، لذلك نسأل السيرفر ولا نعتمد على نسخة المتصفح.
@@ -120,7 +157,10 @@ patch(OrderPaymentValidation.prototype, {
             [
                 [...new Set(lines.map((line) => line.sale_order_origin_id.id))],
                 lines
-                    .filter((line) => line.sale_order_line_id && !isCombo(line))
+                    .filter(
+                        (line) =>
+                            line.sale_order_line_id && !isCombo(line) && !line.refunded_orderline_id
+                    )
                     .map((line) => [line.sale_order_line_id.id, line.qty, line.priceExcl]),
                 this.order.uuid,
             ],

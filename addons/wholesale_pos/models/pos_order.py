@@ -1,6 +1,6 @@
 from markupsafe import Markup
 
-from odoo import api, fields, models
+from odoo import api, models
 
 from .sale_order import PAID_IN_POS, SOLD_STATES, IgnoredPosOrder
 
@@ -52,32 +52,12 @@ class PosOrder(models.Model):
     def _get_wholesale_problems(self):
         self.ensure_one()
         self = self.with_context(wholesale_ignored_pos_order=IgnoredPosOrder(self.id))
-        company, today = self.company_id, fields.Date.context_today(self)
-
-        def to_company_currency(amount):
-            return self.currency_id._convert(amount, company.currency_id, company, today)
-
-        problems = []
-
-        def is_combo(line):
-            return line.combo_parent_id or line.combo_line_ids
-
-        def is_below_cost(line):
-            cost = line.product_id.with_company(company).sudo().standard_price
-            return (
-                line.qty > 0 and cost and not is_combo(line) and not line.sale_order_line_id
-                and company.currency_id.compare_amounts(
-                    to_company_currency(line._get_signed_amount('price_subtotal') / line.qty), cost) < 0)
-
-        below_cost = self.lines.filtered(is_below_cost)
-        if below_cost:
-            problems.append('أصناف سعرها أقل من التكلفة: %s' % '، '.join(
-                below_cost.product_id.mapped('display_name')))
-        sale_orders_problem = self.lines.sale_order_origin_id._get_pos_below_cost_problem([
+        problems = self.env['sale.order.line']._describe_losses(
+            filter(None, (line._get_loss_label() for line in self.lines)))
+        problems += self.lines.sale_order_origin_id._get_pos_loss_problems([
             (line.sale_order_line_id.id, line.qty, line._get_signed_amount('price_subtotal'))
-            for line in self.lines if line.sale_order_line_id and not is_combo(line)])
-        if sale_orders_problem:
-            problems.append(sale_orders_problem)
+            for line in self.lines
+            if line.sale_order_line_id and not line._is_combo() and not line.refunded_orderline_id])
 
         on_account = sum(self.payment_ids.filtered(
             lambda payment: payment.payment_method_id.type == 'pay_later').mapped('amount'))

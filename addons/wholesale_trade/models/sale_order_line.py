@@ -1,4 +1,7 @@
+from collections import defaultdict
+
 from odoo import api, models
+from odoo.fields import Command
 
 # نوع العميل ← الحقل الذي نقرأ منه السعر. القطاعي غير مذكور لأنه سعر أودو العادي.
 TIER_PRICE_FIELD = {
@@ -6,9 +9,31 @@ TIER_PRICE_FIELD = {
     'wholesale': 'wholesale_price',
 }
 
+# نوع الخسارة ← نص المشكلة كما يراه البائع والمدير.
+LOSS_PROBLEMS = {
+    'sold': 'أصناف سعرها أقل من التكلفة: %s',
+    'returned': 'أصناف راجعة بسعر أعلى من سعر بيعها للعميل: %s',
+    'discount': 'خصم يحتاج موافقة المدير: %s',
+}
+
 
 class SaleOrderLine(models.Model):
     _inherit = 'sale.order.line'
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        order_ids = {vals.get('order_id') or self.env.context.get('default_order_id') for vals in vals_list}
+        with self.env['sale.order'].browse(filter(None, order_ids))._check_changes() as context:
+            lines = super(SaleOrderLine, self.with_context(**context)).create(vals_list)
+        return lines.with_env(self.env)
+
+    def write(self, vals):
+        # الحقول التي يقفلها أودو بعد التأكيد هي نفسها التي تغيّر السعر أو الدين.
+        if not set(self._get_protected_fields()) & set(vals):
+            return super().write(vals)
+        orders = self.order_id | self.env['sale.order'].browse(vals.get('order_id'))
+        with orders._check_changes() as context:
+            return super(SaleOrderLine, self.with_context(**context)).write(vals)
 
     # نضيف سببًا جديدًا لإعادة حساب السعر. الأسباب الأصلية (الصنف والكمية والوحدة) تبقى كما هي،
     # والسعر الذي كتبه البائع بيده لا يتغير.
@@ -93,16 +118,62 @@ class SaleOrderLine(models.Model):
         return self._is_discount_line() or (
             not self.product_id and not self.display_type and not self.is_downpayment and self.price_subtotal < 0)
 
-    def _is_below_cost(self, share=1.0):
-        """يقارن السعر بعد الخصم وقبل الضريبة بتكلفة الصنف. share: انظر _get_discount_share."""
+    def _get_loss(self, share=1.0):
+        """كم يخسر المحل في السطر بعملة الطلب، أو 0. share: انظر _get_discount_share.
+        سطر البيع يخسر ما نقص عن التكلفة. والسطر الراجع (كمية سالبة) يخسر ما زاد عن سعر بيعه للعميل.
+        """
         self.ensure_one()
-        if not self.product_id or self.product_uom_qty <= 0:
-            return False
-        return self.currency_id.compare_amounts(
-            self.price_reduce_taxexcl * share, self._get_unit_cost(self.product_uom_id)) < 0
+        qty = self.product_uom_qty
+        if not qty:
+            return 0.0
+        price = self.price_reduce_taxexcl * share              # بعد الخصم وقبل الضريبة
+        limit = self._get_unit_cost(self.product_uom_id) if qty > 0 else self._get_return_price(share)
+        if self.currency_id.compare_amounts(price, limit) * qty >= 0:
+            return 0.0
+        return (limit - price) * qty
+
+    def _get_loss_label(self, qty=None):
+        """(نوع الخسارة، اسم الصنف) لرسالة المنع. الخدمة لا ترجع للمحل، فالكمية السالبة منها خصم."""
+        self.ensure_one()
+        qty = self.product_uom_qty if qty is None else qty
+        if self._is_order_discount() or (qty < 0 and self.product_id.type != 'consu'):
+            kind = 'discount'
+        else:
+            kind = 'sold' if qty > 0 else 'returned'
+        return kind, self.product_id.display_name or self.name
+
+    @api.model
+    def _describe_losses(self, labels):
+        """نص لكل نوع خسارة، وفيه أسماء أصنافها. labels: انظر _get_loss_label."""
+        names = defaultdict(dict)                              # dict: بلا تكرار، وبنفس الترتيب
+        for kind, name in labels:
+            names[kind][name] = True
+        return [text % '، '.join(names[kind]) for kind, text in LOSS_PROBLEMS.items() if kind in names]
 
     def _get_unit_cost(self, uom):
-        """تكلفة وحدة من الصنف (قطعة أو كرتونة) بعملة الطلب."""
-        return self.product_id._price_compute(
+        """تكلفة وحدة من الصنف (قطعة أو كرتونة) بعملة الطلب. سطر بلا صنف مثل "مصاريف نقل" تكلفته صفر."""
+        return self.product_id and self.product_id._price_compute(
             'standard_price', uom=uom, currency=self.currency_id, company=self.company_id,
-            date=self._get_order_date())[self.product_id.id]
+            date=self._get_order_date())[self.product_id.id] or 0.0
+
+    def _get_return_price(self, share=1.0):
+        """أعلى سعر نقبل به وحدة راجعة: سعر العميل من البرنامج، أو أقل سعر بيع به الصنف في الطلب نفسه.
+        لولا الثاني لباع البائع 100 قطعة بالتكلفة وأخذ 90 منها بسعر الجملة.
+        """
+        self.ensure_one()
+        if self.product_id.type != 'consu':
+            return 0.0
+        # سطر في الذاكرة لا يُحفظ: البرنامج يسعّره كأن العميل يشتري الكمية نفسها.
+        customer_price = self.new({
+            'order_id': self.order_id.id, 'product_id': self.product_id.id,
+            'product_uom_id': self.product_uom_id.id, 'product_uom_qty': abs(self.product_uom_qty),
+            'product_no_variant_attribute_value_ids': [
+                Command.set(self.product_no_variant_attribute_value_ids.ids)],
+        }).price_reduce_taxexcl
+        sold = self.order_id._get_goods_lines().filtered(
+            lambda line: line.product_id == self.product_id and line.product_uom_qty > 0)
+        # قرش لكل قطعة: السعر قبل الضريبة = قيمة السطر المقرّبة ÷ الكمية، فيختلف كسره من كمية لأخرى.
+        piaster = self.currency_id.rounding
+        return min([customer_price] + [
+            line.product_uom_id._compute_price(line.price_reduce_taxexcl * share, self.product_uom_id)
+            for line in sold]) + max(piaster, self.product_id.uom_id._compute_price(piaster, self.product_uom_id))
