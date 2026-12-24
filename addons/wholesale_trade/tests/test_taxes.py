@@ -172,9 +172,7 @@ class TestTaxes(WholesaleCommon):
         invoice = order.sudo()._create_invoices()
         invoice.invoice_line_ids.quantity = 4
         invoice.action_post()
-        self.env['account.move.reversal'].with_context(
-            active_model='account.move', active_ids=invoice.ids).create({
-                'journal_id': invoice.journal_id.id}).modify_moves()
+        self._correct(invoice)
         self.assertEqual(self._due(self.wholesale), (0, 912))          # البديل ما زال مسودة
         (order.sudo().invoice_ids - invoice).filtered(lambda move: move.state == 'draft').action_post()
         self.assertEqual(self._due(self.wholesale), (364.8, 547.2))
@@ -196,17 +194,6 @@ class TestTaxes(WholesaleCommon):
         order.sudo()._create_invoices(final=True).action_post()
         self.assertEqual(self._due(self.wholesale), (729.6, 0))
 
-    def _deliver(self, order, qty, backorder):
-        # أودو يرفض التسليم الجزئي من مستخدم بلا بريد، فيسلّم مستخدم آخر.
-        order = order.with_user(self.env.user)
-        picking = order.picking_ids.filtered(lambda picking: picking.state not in ('done', 'cancel'))
-        picking.move_ids.quantity = qty
-        picking.move_ids.picked = True
-        picking.with_context(
-            skip_backorder=True, picking_ids_not_to_backorder=[] if backorder else picking.ids).button_validate()
-        self.assertEqual(picking.state, 'done')
-        return picking
-
     def test_deposit_bigger_than_the_invoice(self):
         """عربون 456 دُفع، ثم سُلّمت 4 قطع (364.80): أودو يصدر إشعار دائن بالفرق، وفيه بضاعة خرجت ولم ترجع."""
         self.product.invoice_policy = 'delivery'
@@ -217,11 +204,6 @@ class TestTaxes(WholesaleCommon):
         self.assertEqual((invoice.move_type, invoice.amount_total), ('out_refund', 91.2))
         invoice.action_post()
         self.assertEqual(self._due(self.wholesale), (-91.2, 547.2))    # 912 - 456
-
-    def _return_goods(self, picking, qty):
-        goods_back = self.env['stock.picking'].browse(picking.action_return()['res_id'])
-        goods_back.move_ids.product_uom_qty = qty
-        self._validate(goods_back)
 
     def test_return_between_two_deliveries(self):
         """صنف يُفوتر حسب المسلَّم: سُلّم 6 وفُوترت، ورجع 2 بإشعار دائن، ثم سُلّم الباقي 4. معه 8 لم يدفعها."""

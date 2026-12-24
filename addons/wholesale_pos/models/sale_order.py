@@ -1,6 +1,5 @@
 import math
 from collections import defaultdict
-from itertools import accumulate
 
 from odoo import api, models
 from odoo.exceptions import AccessError
@@ -92,8 +91,8 @@ class SaleOrder(models.Model):
             else:
                 cleared += amount
         for line, qty in qty_by_line.items():
-            # ما رجع في الكاشير يُباع قبل باقي الأمر. هذه بضاعة جديدة، وليست سدادًا لما عليه.
-            sold, new_goods = line._get_pos_quantities()
+            # ما رجع يُباع قبل باقي الأمر. هذه بضاعة جديدة، وليست سدادًا لما عليه.
+            returned, new_goods = line._get_returned_quantities()
             if line._is_only_delivered_owed():
                 # وهنا أودو يُخرج من المخزن ما لم يُسلَّم أولًا، ومنه ما رجع.
                 new_goods = line.product_uom_qty - line.qty_delivered
@@ -145,24 +144,14 @@ class SaleOrderLine(models.Model):
         return pos_lines.filtered(
             lambda pos_line: pos_line.order_id.state in SOLD_STATES and pos_line.order_id.id not in ignored_ids)
 
-    def _get_pos_quantities(self):
-        """(أقصى كمية من السطر أخذها العميل من الكاشير في وقت واحد، ما رجع منها ولم يُبع من جديد).
-        مثال: باع 5 ورجعت ثم باعها = (5، 0) وليس 10، لأنها البضاعة نفسها وباقي الأمر لم يخرج.
-        """
-        pos_lines = self._get_lines_sold_in_pos().sorted(lambda line: (line.order_id.date_order, line.id))
-        # ما مع العميل بعد كل بيعة أو مرتجع، ويبدأ من صفر.
-        held = list(accumulate((self._convert_qty(self, line.qty, 'p2s') for line in pos_lines), initial=0.0))
-        most = max(held, key=lambda qty: qty * self.product_uom_qty)      # الضرب: سطر الأمر نفسه قد يكون بالسالب
-        return most, most - held[-1]
-
-    def _get_done_qty(self):
-        # بالكمية وليس بالقيمة: الخصم في الكاشير لا يترك دينًا لا يمكن سداده.
-        sold, returned = self._get_pos_quantities()
-        return super()._get_done_qty() + sold
-
-    def _get_returned_qty(self):
-        sold, returned = self._get_pos_quantities()
-        return super()._get_returned_qty() + returned
+    def _get_billed_quantities(self):
+        """ومعها ما باعه الكاشير وما رجع إليه. بالكمية وليس بالقيمة: الخصم لا يترك دينًا لا يمكن سداده."""
+        quantities = super()._get_billed_quantities()
+        for pos_line in self._get_lines_sold_in_pos().sorted('id'):
+            qty = self._convert_qty(self, pos_line.qty, 'p2s')
+            kind = 'sold' if self._is_same_direction(qty) else 'refunded'
+            quantities.append((pos_line.order_id.date_order, qty, kind))
+        return quantities
 
     def _get_open_amount(self):
         amount = super()._get_open_amount()

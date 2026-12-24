@@ -1,4 +1,5 @@
 from collections import defaultdict
+from operator import itemgetter
 
 from odoo import api, models
 from odoo.fields import Command
@@ -14,6 +15,23 @@ LOSS_PROBLEMS = {
     'sold': 'أصناف سعرها أقل من التكلفة: %s',
     'returned': 'أصناف راجعة بسعر أعلى من سعر بيعها للعميل: %s',
     'discount': 'خصم يحتاج موافقة المدير: %s',
+}
+
+# أين بضاعة السطر؟ rest: باقي الأمر، shop: رجعت إلى المحل، corrected: تنتظر بديل فاتورتها.
+# ما يخرج للعميل يؤخذ من هذه الأماكن بالترتيب، وما يرجع منه يدخل المكان الأول.
+GOODS_PLACES = {
+    # الكاشير: ما رجع يُباع قبل باقي الأمر.
+    'sold': ('shop', 'rest'),
+    'refunded': ('shop',),
+    # فواتير المكتب، لو لم يسجّل المخزن أي تسليم: ما رجع يُباع أولًا أيضًا.
+    'invoiced': ('corrected', 'shop'),
+    'corrected': ('corrected',),
+    'credited': ('shop',),
+    # المخزن: باقي الأمر يخرج أولًا، إلا لو أعدنا تسليم ما رجع نفسه.
+    'delivered': ('rest', 'shop'),
+    'delivered_again': ('shop', 'rest'),
+    'came_back': ('shop',),
+    'came_back_unpaid': ('rest',),
 }
 
 
@@ -69,11 +87,10 @@ class SaleOrderLine(models.Model):
     def _get_open_qty(self):
         """الكمية التي ستُفوتر لاحقًا. سالبة لو السطر نفسه بالسالب، أي بضاعة يأخذها منه المحل بدلًا."""
         self.ensure_one()
-        expected = self.product_uom_qty
-        if self._is_only_delivered_owed():
-            # qty_delivered مطروح منها المرتجع، و_get_done_qty لا.
-            expected = self.qty_delivered + self._get_returned_qty()
-        remaining = expected - self._get_done_qty()
+        returned, in_shop = self._get_returned_quantities()
+        # ما سيبقى مع العميل: الأمر كله، ما عدا ما رجع وما زال في المحل. وqty_delivered مطروح منها ما رجع.
+        kept = self.qty_delivered if self._is_only_delivered_owed() else self.product_uom_qty - in_shop
+        remaining = kept - (self._get_done_qty() - returned)
         return remaining if self._is_same_direction(remaining) else 0.0
 
     def _is_only_delivered_owed(self):
@@ -85,31 +102,72 @@ class SaleOrderLine(models.Model):
         return moves and all(move.state == 'done' for move in moves)
 
     def _get_done_qty(self):
-        """الكمية التي فُوترت فعلًا. المرتجع لا ينقصها، لأن ما رجع لن يُفوتر مرة أخرى،
-        مع أن أودو يعيده إلى "المتبقي للفوترة". أما تصحيح الفاتورة فينقصها، لأن بديلها سيصدر.
-        """
+        """الكمية التي فُوترت أو بيعت في الكاشير، ومعها ما رجع منها. تصحيح الفاتورة ينقصها، لأن بديلها سيصدر."""
         return sum(
-            qty for qty, is_correction in self._get_posted_quantities()
-            if is_correction or self._is_same_direction(qty))
+            qty for time, qty, kind in self._get_billed_quantities() if kind in ('invoiced', 'corrected', 'sold'))
 
-    def _get_returned_qty(self):
-        """ما رجع إلى المخزن وصدر به إشعار دائن أيضًا."""
-        credited = -sum(
-            qty for qty, is_correction in self._get_posted_quantities()
-            if not is_correction and not self._is_same_direction(qty))
-        came_back = sum(
-            move.uom_id._compute_quantity(move.quantity, self.product_uom_id)
-            for move in self._get_outgoing_incoming_moves()[1] if move.state == 'done')
-        return min(credited, came_back)
+    def _get_returned_quantities(self):
+        """(كل ما رجع من السطر وخُصم من حساب العميل، ما بقي منه في المحل).
+        ما رجع ليس دينًا، حتى يخرج للعميل من جديد. مثال: رجع 5 ثم أخذ منها 2 = (5، 3).
+        """
+        history = self._get_billed_quantities()
+        if not {'credited', 'refunded'} & {kind for time, qty, kind in history}:
+            return 0.0, 0.0                                    # أغلب الأوامر لم يرجع منها شيء، فلا نقرأ المخزن
+        # المخزن أدق من الفواتير: يقول ما خرج وما رجع فعلًا.
+        moved = self._get_moved_quantities(sum(qty for time, qty, kind in history if kind == 'credited'))
+        if moved:
+            history = moved + [step for step in history if step[2] in ('sold', 'refunded')]
+        returned, places = 0.0, defaultdict(float, rest=self.product_uom_qty)
+        for time, qty, kind in sorted(history, key=itemgetter(0)):
+            names = GOODS_PLACES[kind]
+            if self._is_same_direction(qty):
+                for name in names:
+                    taken = min(qty, places[name], key=abs)
+                    places[name] -= taken
+                    qty -= taken
+            else:
+                places[names[0]] -= qty
+                returned -= qty if names[0] == 'shop' else 0.0
+        return returned, places['shop']
 
-    def _get_posted_quantities(self):
-        """(الكمية، هل السطر تصحيح لفاتورة) لكل سطر في فاتورة مرحّلة.
+    def _get_billed_quantities(self):
+        """(الوقت، الكمية، النوع) لكل سطر في فاتورة مرحّلة، ما عدا إشعار الخصم. النوع من GOODS_PLACES.
         الإشارة من نوع المستند: أودو يحوّل الفاتورة السالبة إلى إشعار دائن ويعكس الكمية.
         """
-        return [
-            (-line.move_id.direction_sign * line.product_uom_id._compute_quantity(line.quantity, self.product_uom_id),
-             line.move_id.is_correction)
-            for line in self.invoice_lines if line.parent_state == 'posted']
+        quantities = []
+        # الترتيب بالرقم: تصحيح الفاتورة وبديلها يُنشآن في اللحظة نفسها.
+        for line in self.invoice_lines.filtered(lambda line: line.parent_state == 'posted').sorted('id'):
+            invoice = line.move_id
+            qty = -invoice.direction_sign * line.product_uom_id._compute_quantity(line.quantity, self.product_uom_id)
+            if invoice.is_correction:
+                kind = 'corrected'
+            elif self._is_same_direction(qty):
+                kind = 'invoiced'
+            elif abs(line.price_subtotal * self.product_uom_qty) * 2 >= abs(self.price_subtotal * qty):
+                kind = 'credited'
+            else:
+                # أقل من نصف سعر البيع = خصم، والبضاعة بقيت مع العميل. النصف: قد يأخذها المحل بسعر أقل قليلًا.
+                continue
+            quantities.append((invoice.create_date, qty, kind))
+        return quantities
+
+    def _get_moved_quantities(self, credited):
+        """(الوقت، الكمية، النوع) لكل حركة تمت في المخزن. credited: كمية الإشعارات الدائنة لبضاعة رجعت.
+        ما رجع زيادة عليها باقٍ على حساب العميل. لو خرج له بدلًا منه، كاستبدال قطعة، فليس دينًا جديدًا.
+        """
+        quantities = []
+        for sign, moves in zip((1, -1), self._get_outgoing_incoming_moves()):
+            for move in moves.filtered(lambda move: move.state == 'done').sorted('date'):
+                qty = sign * move.uom_id._compute_quantity(move.quantity, self.product_uom_id)
+                if self._is_same_direction(qty):
+                    kind = 'delivered_again' if move.origin_returned_move_id else 'delivered'
+                    quantities.append((move.date, qty, kind))
+                else:
+                    paid_back = min(qty, credited, key=abs)
+                    credited -= paid_back
+                    quantities += [
+                        (move.date, paid_back, 'came_back'), (move.date, qty - paid_back, 'came_back_unpaid')]
+        return quantities
 
     def _is_same_direction(self, qty):
         return qty * self.product_uom_qty > 0
