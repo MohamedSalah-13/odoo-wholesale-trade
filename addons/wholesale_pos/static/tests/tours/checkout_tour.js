@@ -321,6 +321,44 @@ addTour(
     isSold()
 );
 
+// بضاعة راجعة يضيفها الكاشير بيده قبل أمر البيع. السعر المكتوب بيده يبقيها في سطر مستقل عن سطر الأمر.
+const addReturned = (product, quantity, price, total) => [
+    add(product),
+    press(...quantity),
+    typePrice(price),
+    press("+/-"),
+    lineIs(product, "-" + quantity, total),
+];
+
+addTour(
+    "wholesale_cashier_return_beside_a_discounted_order",
+    addReturned(OIL, "9", "100", "-900.00"),
+    PosSale.settleNthOrder(1),
+    lineIs(OIL, "10", "1,000.00"),
+    lineIs(DISCOUNT, "1", "-200.00"),
+    Order.hasTotal("-100.00"),
+    pay("Cash"),
+    isRefused(RETURN_TOO_HIGH + OIL),
+    // سعر الزيت بعد خصم الأمر.
+    backToLine(OIL, "-9"),
+    typePrice("80"),
+    lineIs(OIL, "-9", "-720.00"),
+    Order.hasTotal("80.00"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_manager_return_beside_a_discounted_order",
+    addReturned(OIL, "40", "90", "-3,600.00"),
+    PosSale.settleNthOrder(1),
+    lineIs(DISCOUNT, "1", "-1,000.00"),
+    Order.hasTotal("400.00"),
+    pay("Cash"),
+    managerAnswers("متابعة البيع", ".btn-primary", RETURN_TOO_HIGH + OIL),
+    isSold()
+);
+
 addTour(
     "wholesale_cashier_deposit_over_limit",
     PosSale.downPaymentFirstOrder("+10"),

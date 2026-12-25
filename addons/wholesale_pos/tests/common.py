@@ -41,6 +41,16 @@ class WholesalePosCommon(WholesaleCommon):
                 index: receipt_lines.index(line.combo_parent_id)
                 for index, line in enumerate(receipt_lines) if line.combo_parent_id in receipt_lines})
 
+    def _collect_order(self, order, *extra_lines, combos=None):
+        """يؤكد أمر البيع ويحصّله الكاشير كله. extra_lines: ما أضافه الكاشير بنفسه (الصنف، الكمية، السعر).
+        combos: مثل _sell_lines، والترتيب داخل extra_lines.
+        """
+        order.action_confirm()
+        order_lines = [(line.product_id, line.product_uom_qty, line.price_unit, line) for line in order.order_line]
+        return self._sell_lines(
+            order.partner_id, self.cash, order_lines + [(*line, None) for line in extra_lines], order,
+            combos={len(order_lines) + piece: len(order_lines) + combo for piece, combo in (combos or {}).items()})
+
     def _sell_lines(self, partner, method, lines, sale_order=None, invoice=False, refund_of=None, combos=None,
                     refunded_lines=None):
         """يرسل طلبًا للسيرفر بالشكل نفسه الذي ترسله شاشة الكاشير، ومعه ضريبة الصنف.

@@ -50,7 +50,7 @@ class PosOrderLine(models.Model):
             date=self.order_id.date_order)[product.id]
 
     def _get_return_price(self):
-        """أعلى سعر نقبل به قطعة راجعة، كما يُكتب في الشاشة: سعر العميل، أو أقل سعر بيعت به في الطلب نفسه."""
+        """أعلى سعر نقبل به قطعة راجعة، كما يُكتب في الشاشة: سعر العميل، أو أقل سعر بيعت به في الطلب نفسه بعد خصمه."""
         order, product = self.order_id, self.product_id
         field = TIER_PRICE_FIELD.get(order.partner_id.price_tier)
         if field and product[field]:
@@ -61,10 +61,31 @@ class PosOrderLine(models.Model):
                 product.with_context(**product._get_product_price_context(self.attribute_value_ids)),
                 abs(self.qty), currency=self.currency_id, date=order.date_order)
         sold = order.lines.filtered(lambda line: line.product_id == product and line.qty > 0)
-        return min([price, *(line._get_net_price() for line in sold)]) + self.currency_id.rounding    # قرش للتقريب
+        prices = [price, *(line._get_price_after_discounts() for line in sold)]
+        return min(prices) + self.currency_id.rounding                       # قرش للتقريب
 
     def _get_net_price(self):
         return self.price_unit * (1 - self.discount / 100)
+
+    def _get_price_after_discounts(self):
+        """سعر قطعة بيعت، بعد نصيبها من سطور الخصم في الطلب نفسه. مثال: 100 وخصم 20% = 80.
+        خصم أمر البيع لأصنافه وحدها، وهو محسوب على الجديد ناقص الراجع المكتوب في الأمر.
+        أما ما أرجعه الكاشير بنفسه فلا يغيّر نصيب غيره.
+        القاعدة نفسها في شاشة الكاشير، انظر _getPriceAfterDiscounts في payment_rules.js.
+        """
+        self.ensure_one()
+        lines = self.order_id.lines.filtered(lambda line: not line._is_deposit())
+        discounts = lines.filtered(lambda line: line._is_receipt_discount())
+        goods = (lines - discounts).filtered(
+            lambda line: line.qty > 0 or line.sale_order_line_id.product_uom_qty < 0)
+        share = 1.0
+        for discount in discounts:
+            order = discount.sale_order_origin_id
+            discounted = goods.filtered(lambda line: line.sale_order_origin_id == order) if order else goods
+            total = sum(line._get_signed_amount() for line in discounted)
+            if self in discounted and self.currency_id.compare_amounts(total, 0) > 0:
+                share += discount._get_signed_amount() / total
+        return self._get_net_price() * max(share, 0.0)
 
     def _get_refund_extra(self, shares):
         """كم يأخذ العميل في هذا المرتجع فوق ما دفعه في الإيصال. سطر الخصم بالسالب، لأنه ينقص ما يأخذه.
@@ -78,7 +99,9 @@ class PosOrderLine(models.Model):
         return max(paid_back - -self.qty * price * shares.get(sold, 1.0), 0.0)
 
     def _is_receipt_discount(self):
-        """سطر خصم في إيصال قديم: من أمر البيع، أو خدمة بالسالب. أما بضاعة بكمية سالبة فأخذها المحل من العميل."""
+        """سطر خصم في الطلب، أو في إيصال قديم: من أمر البيع، أو خدمة بالسالب.
+        أما بضاعة بكمية سالبة فأخذها المحل من العميل.
+        """
         is_taken_back = self.product_id.type == 'consu' and self.qty < 0
         return self._get_signed_amount() < 0 and not (
             is_taken_back or self._is_deposit() or self._is_program_discount())
