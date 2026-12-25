@@ -43,3 +43,20 @@ jobs:
       - name: Show the tested Odoo version
         if: always()
         run: grep -om1 'Odoo version .*' odoo.log >> "$GITHUB_STEP_SUMMARY"
+
+  # What a client gets: the setup in deploy/, with the commands of its guide.
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [new, existing, trade]
+    name: ${{ matrix.client }} client
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # With the commit before this change: it is the code that an existing client has.
+          fetch-depth: 2
+      - name: Install the client setup and try what its guide promises
+        run: python3 deploy/test.py ${{ matrix.client }}
