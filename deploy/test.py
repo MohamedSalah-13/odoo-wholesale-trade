@@ -484,8 +484,11 @@ def previous_code(client, commit):
 
 def update(client):
     step('The new code arrives, and the shop gets a new address')
+    # Module اختياري لم يطلبه المحل، مثل الفروع، يصل مع الكود الجديد والتحديث لا يركّبه. فنسأل عن ما يستخدمه المحل.
+    used = set(client.sql("select name from ir_module_module where state = 'installed'").splitlines())
     client.put_code()
     versions = client.raise_versions()
+    ours = versions.keys() & used
     client.domain = 'localhost'
     client.change_env(DOMAIN=client.domain)
     client.do('stop odoo')
@@ -496,8 +499,9 @@ def update(client):
     client.start()
     installed = dict(line.split('|') for line in client.sql(
         "select name, latest_version from ir_module_module where state = 'installed'").splitlines())
-    check('every module of the project is updated',
-          versions and all(installed[name].endswith(f'.{version}') for name, version in versions.items()))
+    check('every module of the project that the shop uses is updated',
+          ours and all(installed.get(name, '').endswith(f'.{versions[name]}') for name in ours))
+    check('the update installs no module that the shop did not ask for', versions.keys() & installed.keys() == ours)
     browser = Browser(client)
     check('the manager enters with the same password', browser.login(client.password))
     check('the old sale and its file are there', browser.has_sale('before the update'))
