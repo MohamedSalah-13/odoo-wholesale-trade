@@ -26,8 +26,10 @@ const JUICE = "عصير 1 لتر";
 const TUNA = "تونة";
 const CHEESE = "جبنة رومي";
 const OFFER = "عرض رمضان";
+const DISCOUNT = "خصم";
 const BELOW_COST = "أصناف سعرها أقل من التكلفة: ";
 const RETURN_TOO_HIGH = "أصناف راجعة بسعر أعلى من سعر بيعها للعميل: ";
+const DISCOUNT_NOT_ALLOWED = "خصم يحتاج موافقة المدير: ";
 const ORDER_NOT_CHECKED = "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من أسعار أمر البيع.";
 const LIMIT_NOT_CHECKED = "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من حد ائتمان العميل.";
 
@@ -195,7 +197,7 @@ addTour(
         ".btn-secondary",
         BELOW_COST + OIL,
         RETURN_TOO_HIGH + SUGAR,
-        "خصم يحتاج موافقة المدير: " + DELIVERY
+        DISCOUNT_NOT_ALLOWED + DELIVERY
     ),
     PaymentScreen.isShown(),
     PaymentScreen.clickValidate(),
@@ -273,6 +275,27 @@ addTour(
     isRefused(BELOW_COST + OFFER),
     backToLine(SUGAR, "2"),
     typePrice("31"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_cashier_order_turned_into_a_return",
+    PosSale.settleNthOrder(1),
+    lineIs(DISCOUNT, "1", "-200.00"),
+    ProductScreen.clickLine(OIL, "10"),
+    press("+/-"),
+    lineIs(OIL, "-10", "-1,000.00"),
+    Order.hasTotal("-1,200.00"),
+    pay("Cash"),
+    isRefused(RETURN_TOO_HIGH + OIL),
+    PaymentScreen.clickValidate(),
+    isRefused(DISCOUNT_NOT_ALLOWED + DISCOUNT),
+    // ثم حوّل سطر الخصم أيضًا.
+    backToLine(DISCOUNT, "1"),
+    press("+/-"),
+    lineIs(DISCOUNT, "-1", "200.00"),
+    Order.hasTotal("-800.00"),
     pay("Cash"),
     isSold()
 );

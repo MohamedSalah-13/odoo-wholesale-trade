@@ -153,6 +153,120 @@ class TestPosGoodsTakenBack(WholesalePosCommon):
         self.assertFalse(self._below_cost(order, (sold, 10, 800), (returned, -2, -160), (discount, 1, -12.8)))
         self.assertFalse(self._below_cost(order, (sold, 10, 800), (returned, -2, -160)))
         self.assertIn('أصناف راجعة', self._below_cost(order, (sold, 10, 800), (returned, -2, -164)))    # 82
+        # حذف الجديدة وترك الخصم مع الراجع وحده: يأخذ العميل 172.8.
+        self.assertIn('خصم يحتاج موافقة', self._below_cost(order, (returned, -2, -160), (discount, 1, -12.8)))
+        self.assertFalse(self._below_cost(order, (returned, -2, -160)))
+
+    def test_discounted_goods_turned_into_a_return(self):
+        """10 زيت بـ 100 وخصم 20% على الأمر. حوّلها الكاشير إلى راجع بزر +/-: يأخذ العميل 800 على الأكثر."""
+        for state in ('draft', 'sale'):
+            with self.subTest(state=state):
+                order = self._order(self.retail, qty=10)
+                self._discount(order, 0.2)
+                if state == 'sale':
+                    order.action_confirm()
+                goods, discount = order.order_line
+                returned, refused = RETURNED % self.product.name, DISCOUNT % discount.product_id.display_name
+                # ترك سطر الخصم كما هو، فيأخذ 1200. ثم صحّح السعر وحده، فيأخذ 1000.
+                untouched = discount.id, 1, -200
+                self.assertEqual(
+                    self._below_cost(order, (goods.id, -10, -1000), untouched), '%s\n%s' % (returned, refused))
+                self.assertEqual(self._below_cost(order, (goods.id, -10, -800), untouched), refused)
+                # حذف سطر الخصم، فيأخذ 1000.
+                self.assertEqual(self._below_cost(order, (goods.id, -10, -1000)), returned)
+                self.assertEqual(self._below_cost(order, (goods.id, -10, -810)), returned)
+                self.assertFalse(self._below_cost(order, (goods.id, -10, -800)))
+                # حوّل سطر الخصم أيضًا، فيأخذ 800. ولو رجعت 20 قطعة فخصم 10 منها لا يكفي.
+                turned = discount.id, -1, 200
+                self.assertFalse(self._below_cost(order, (goods.id, -10, -1000), turned))
+                self.assertEqual(self._below_cost(order, (goods.id, -20, -2000), turned), returned)
+                # رجعت قطعة واحدة.
+                self.assertEqual(
+                    self._below_cost(order, (goods.id, -1, -100), untouched), '%s\n%s' % (returned, refused))
+                self.assertEqual(self._below_cost(order, (goods.id, -1, -100)), returned)
+                self.assertFalse(self._below_cost(order, (goods.id, -1, -80)))
+                self.assertFalse(self._below_cost(order, (goods.id, -1, -100), (discount.id, -0.1, 20)))
+
+    def test_note_on_discounted_goods_turned_into_a_return(self):
+        """السيرفر يسجّل ما وافق عليه المدير، ولا يسجّل شيئًا لو حوّل الكاشير السطرين معًا."""
+        order = self._order(self.retail, qty=10)
+        self._discount(order, 0.2)
+        order.action_confirm()
+        goods, discount = order.order_line
+        for qty, total in ((1, -1200), (-1, -800)):
+            with self.subTest(total=total):
+                pos_order = self._sell_lines(self.retail, self.cash, [
+                    (self.product, -10, 100, goods), (discount.product_id, qty, -200, discount)], order)
+                self.assertEqual(pos_order.amount_total, total)
+                note = self._notes(pos_order).body or ''
+                for problem in (RETURNED % self.product.name, DISCOUNT % discount.product_id.display_name):
+                    self.assertEqual(problem in note, total == -1200)
+
+    def test_some_of_the_discounted_goods_turned_into_a_return(self):
+        """زيت بـ 1000 وسكر بـ 500، وخصم 20% على الأمر. أخذ العميل الزيت وأرجع السكر: ثمنه 400 على الأكثر."""
+        sugar = self._product('سكر 1 كيلو', list_price=50, standard_price=30)
+        order = self._order(self.retail, qty=10)
+        order.order_line = [Command.create({'product_id': sugar.id, 'product_uom_qty': 10})]
+        self._discount(order, 0.2)
+        order.action_confirm()
+        oil, sugar_line, discount = order.order_line.ids
+        returned = RETURNED % sugar.name
+        sold = oil, 10, 1000
+        self.assertEqual(self._below_cost(order, sold, (sugar_line, -10, -500), (discount, 1, -300)), returned)
+        self.assertEqual(self._below_cost(order, sold, (sugar_line, -10, -500), (discount, 1, -200)), returned)
+        self.assertFalse(self._below_cost(order, sold, (sugar_line, -10, -400), (discount, 1, -200)))
+        self.assertFalse(self._below_cost(order, (oil, 10, 800), (sugar_line, -10, -400)))
+        # الخصم كله على الزيت وحده: 70 للقطعة، وهي تكلفته. ثم 69.
+        self.assertFalse(self._below_cost(order, sold, (sugar_line, -10, -400), (discount, 1, -300)))
+        self.assertEqual(self._below_cost(order, sold, (sugar_line, -10, -400), (discount, 1, -310)),
+                         'أصناف سعرها أقل من التكلفة: %s' % self.product.name)
+        # رجع السكر وحده، ومعه خصمه بالموجب.
+        self.assertFalse(self._below_cost(order, (sugar_line, -10, -500), (discount, -1, 100)))
+        self.assertEqual(self._below_cost(order, (sugar_line, -10, -500), (discount, -1, 90)), returned)
+
+    def test_one_of_two_discount_lines_turned_into_a_return(self):
+        """زيت بضريبة وسكر بدونها: أودو يكتب لكل منهما سطر خصم. أرجع العميل الزيت مع خصمه، وأخذ السكر."""
+        sugar = self._product('سكر 1 كيلو', list_price=50, standard_price=30)
+        for name, included in (('السعر قبل الضريبة', False), ('السعر شامل الضريبة', True)):
+            with self.subTest(name):
+                self.product.taxes_id = self._tax(name, 14, included=included)
+                order = self._order(self.retail, qty=10)
+                order.order_line = [Command.create({'product_id': sugar.id, 'product_uom_qty': 10})]
+                self._discount(order, 0.2)
+                order.action_confirm()
+                oil, sugar_line = order._get_goods_lines()
+                oil_discount = order._get_order_discount_lines().filtered('tax_ids')
+                sugar_discount = order._get_order_discount_lines() - oil_discount
+
+                def ask(oil_discount_sign):
+                    return self._below_cost(order, *[
+                        (line.id, sign * line.product_uom_qty, sign * line.price_subtotal) for line, sign in (
+                            (oil, -1), (sugar_line, 1), (oil_discount, oil_discount_sign), (sugar_discount, 1))])
+
+                self.assertFalse(ask(-1))
+                # نسي خصم الزيت، فأصبح الخصمان على السكر وحده.
+                self.assertEqual(ask(1), 'أصناف سعرها أقل من التكلفة: %s\n%s' % (
+                    sugar.name, RETURNED % self.product.name))
+
+    def test_dozen_turned_into_a_return(self):
+        """الأمر بالدستة (1200 وعليها خصم 20%)، والكاشير بالقطعة: 80 للقطعة على الأكثر."""
+        order = self._order(self.retail, product_uom_id=self.dozen.id)
+        self._discount(order, 0.2)
+        goods, discount = order.order_line.ids
+        self.assertFalse(self._below_cost(order, (goods, -12, -1200), (discount, -1, 240)))
+        self.assertFalse(self._below_cost(order, (goods, -6, -480)))
+        self.assertIn('أصناف راجعة', self._below_cost(order, (goods, -6, -486)))
+        self.assertIn('أصناف راجعة', self._below_cost(order, (goods, -12, -1200), (discount, 1, -240)))
+
+    def test_compensation_in_a_return_order(self):
+        """أمر كله راجع، ومعه 50 تعويضًا كتبها البائع بالسالب. وافق مدير المبيعات عليهما معًا."""
+        order = self._order(self.wholesale, qty=-10)
+        order.order_line = [Command.create({'name': 'تعويض', 'price_unit': -50})]
+        order.with_user(self.manager).action_confirm()
+        goods, compensation = order.order_line.ids
+        self.assertFalse(self._below_cost(order, (goods, -10, -800), (compensation, 1, -50)))
+        self.assertIn('أصناف راجعة', self._below_cost(order, (goods, -10, -800), (compensation, 1, -60)))
+        self.assertEqual(self._below_cost(order, (compensation, 1, -50)), DISCOUNT % 'تعويض')
 
     def test_order_with_an_earlier_payment(self):
         """عربون دُفع من قبل يصل إلى الشاشة بالسالب، وبلا رقم سطر: ليس خصمًا."""

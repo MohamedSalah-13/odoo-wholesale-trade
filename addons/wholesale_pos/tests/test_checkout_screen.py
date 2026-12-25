@@ -103,6 +103,20 @@ class TestCheckoutScreen(WholesalePosCommon, HttpCase):
         self.assertEqual(quotation.state, 'sale')
         self.assertFalse(self._notes(order))
 
+    def test_cashier_order_turned_into_a_return(self):
+        """10 زيت بـ 100 وخصم 20% على الأمر. حوّلها الكاشير إلى راجع: يأخذ العميل 800، لا 1200."""
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        sale_order = self._order(self.retail, qty=10)
+        self._discount(sale_order, 0.2)
+        discount = sale_order.order_line[-1].product_id.sudo()
+        discount.name = 'خصم'
+        sale_order.action_confirm()
+        order = self._run_tour('wholesale_cashier_order_turned_into_a_return')
+        self.assertEqual(self._lines(order), [(self.product, -10, 100), (discount, -1, -200)])
+        self.assertEqual(order.lines.sale_order_line_id, sale_order.order_line)
+        self.assertEqual(order.amount_total, -800)
+        self.assertFalse(self._notes(order))
+
     def test_cashier_deposit_over_limit(self):
         """عربون 10% على عرض سعر بـ 800: الباقي يصبح دينًا فوق الحد (500)."""
         self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')

@@ -170,6 +170,28 @@ class TestPosComboOrders(WholesalePosCommon):
         self.assertFalse(self._collect(order, (1, 0), (1, 60), (1, 40)))
         self.assertEqual(self._collect(order, (1, 0), (1, 59), (1, 40)), SOLD % 'عرض رمضان')
 
+    def test_discounted_combo_turned_into_a_return(self):
+        """كومبو بـ 120 وخصم 10% على الأمر. حوّله الكاشير إلى راجع بزر +/-: يأخذ العميل 108 على الأكثر."""
+        for confirm_as in (None, self.salesman):
+            with self.subTest(confirm_as=confirm_as and confirm_as.login):
+                order = self._offer(120)
+                self._discount(order, 0.1)
+                if confirm_as:
+                    order.with_user(confirm_as).action_confirm()
+                returned = RETURNED % 'عرض رمضان'
+                refused = DISCOUNT % order.order_line[-1].product_id.display_name
+                full_price, net_price = ((-1, 0), (-1, -80), (-1, -40)), ((-1, 0), (-1, -72), (-1, -36))
+                # ترك سطر الخصم كما هو، ثم حذفه، ثم حوّله أيضًا.
+                self.assertEqual(self._collect(order, *full_price, (1, -12)), '%s\n%s' % (returned, refused))
+                self.assertEqual(self._collect(order, *net_price, (1, -12)), refused)
+                self.assertEqual(self._collect(order, *full_price), returned)
+                self.assertFalse(self._collect(order, *net_price))
+                self.assertEqual(self._collect(order, (-1, 0), (-1, -72), (-1, -37)), returned)
+                self.assertFalse(self._collect(order, *full_price, (-1, 12)))
+                # رجع الزيت وحده.
+                self.assertEqual(self._collect(order, None, (-1, -80), None), returned)
+                self.assertFalse(self._collect(order, None, (-1, -72), None))
+
     def test_more_taken_back_than_the_order_says(self):
         """3 كومبو جديدة وواحد راجع، بـ 120 وعليها خصم 10%. رجع 2: للثاني أيضًا 108 على الأكثر."""
         order = self._offer(120, 3)
