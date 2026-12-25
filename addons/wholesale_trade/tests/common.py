@@ -34,6 +34,16 @@ class WholesaleCommon(TransactionCase):
             'taxes_id': [Command.clear()], 'supplier_taxes_id': [Command.clear()], **vals})
 
     @classmethod
+    def _combo(cls, name, price, *choices, **vals):
+        """صنف كومبو. choices: لكل اختيار صنف واحد، أو أصناف يختار البائع واحدًا منها."""
+        return cls.env['product.product'].create({
+            'name': name, 'type': 'combo', 'list_price': price, 'taxes_id': [Command.clear()],
+            'combo_ids': [Command.create({
+                'name': products[0].name,
+                'combo_item_ids': [Command.create({'product_id': product.id}) for product in products],
+            }) for products in choices], **vals})
+
+    @classmethod
     def _tax(cls, name, amount, kind='sale', included=False):
         """ضريبة نسبة مئوية لها حساب خاص، كضريبة القيمة المضافة.
         included: السعر المكتوب شامل الضريبة؟ None = حسب إعداد الشركة.
@@ -79,6 +89,29 @@ class WholesaleCommon(TransactionCase):
             'order_line': [Command.create({
                 'product_id': self.product.id, 'product_uom_qty': qty, **line_vals})],
         })
+
+    def _combo_order(self, combo, qty=1, partner=None, lines=(), **line_vals):
+        """طلب كومبو، ومعه سطور أخرى."""
+        order = self.env['sale.order'].with_user(self.salesman).create({
+            'partner_id': (partner or self.retail).id})
+        self._add_combo(order, combo, qty, **line_vals)
+        order.order_line = [Command.create(line) for line in lines]
+        return order
+
+    def _add_combo(self, order, combo, qty=1, **line_vals):
+        """سطر رئيسي للكومبو، ثم سطر لأول صنف من كل اختيار. وأودو يوزّع عليها سعره."""
+        line_vals = {'order_id': order.id, 'product_uom_qty': qty, **line_vals}
+        combo_line = order.order_line.create({'product_id': combo.id, **line_vals})
+        order.order_line.create([
+            {'product_id': item.product_id.id, 'combo_item_id': item.id, 'linked_line_id': combo_line.id, **line_vals}
+            for item in combo.combo_ids.mapped(lambda choice: choice.combo_item_ids[0])])
+        return combo_line
+
+    def _discount(self, order, percent):
+        """زر "خصم" على الطلب كله. مثال: 0.03 = 3%."""
+        self.env['sale.order.discount'].create({
+            'sale_order_id': order.id, 'discount_type': 'so_discount', 'discount_percentage': percent,
+        }).action_apply_discount()
 
     def _buy(self, qty, price, uom=None, taxes=None, **line_vals):
         """أمر شراء مؤكد ومستلم في المخزن."""

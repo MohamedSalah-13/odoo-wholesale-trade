@@ -178,6 +178,18 @@ class SaleOrderLine(models.Model):
         return self._is_discount_line() or (
             not self.product_id and not self.display_type and not self.is_downpayment and self.price_subtotal < 0)
 
+    def _group_by_combo(self):
+        """{السطر الرئيسي للكومبو: هو وأصنافه}، وأي سطر آخر وحده {السطر: نفسه}.
+        الصنف الاختياري مربوط بسطر آخر أيضًا، لكن سعره له وحده، وcombo_item_id فيه فارغ.
+        """
+        groups = defaultdict(self.browse)
+        for line in self:
+            combo_line = line.linked_line_id & self if line.combo_item_id else self.browse()
+            # صنف راجع في كومبو يُباع (من الـ API فقط): وحده، حتى لا يخفي أحدهما خسارة الآخر.
+            is_combo_item = combo_line and line._is_same_direction(combo_line.product_uom_qty)
+            groups[combo_line if is_combo_item else line] |= line
+        return groups
+
     def _get_loss(self, share=1.0):
         """كم يخسر المحل في السطر بعملة الطلب، أو 0. share: انظر _get_discount_share.
         سطر البيع يخسر ما نقص عن التكلفة. والسطر الراجع (كمية سالبة) يخسر ما زاد عن سعر بيعه للعميل.
@@ -187,19 +199,42 @@ class SaleOrderLine(models.Model):
         if not qty:
             return 0.0
         price = self.price_reduce_taxexcl * share              # بعد الخصم وقبل الضريبة
-        limit = self._get_unit_cost(self.product_uom_id) if qty > 0 else self._get_return_price(share)
+        limit = self._get_price_limit(qty, share)
         if self.currency_id.compare_amounts(price, limit) * qty >= 0:
             return 0.0
         return (limit - price) * qty
+
+    def _get_combo_loss(self, share):
+        """مثل _get_loss، لكومبو كامل (عدة أصناف بسعر واحد). self: سطره الرئيسي وأصنافه معًا.
+        أودو يوزّع سعره على أصنافه دون النظر إلى تكلفة كل منها، فنقارن المجموع مرة واحدة.
+        """
+        price, limit = self._get_combo_amounts(share)
+        # سعر كل صنف مقرَّب وحده، فنسمح بقرش لكل قطعة.
+        pieces = sum(abs(line.product_uom_qty) for line in self if line.combo_item_id)
+        if self.currency_id.compare_amounts(limit - price, pieces * self.currency_id.rounding) <= 0:
+            return 0.0
+        return limit - price
+
+    def _get_combo_amounts(self, share):
+        """(سعر الكومبو في الطلب، أقل سعر له بلا خسارة). self: سطره الرئيسي وأصنافه معًا."""
+        price = sum(self.mapped('price_subtotal')) * share
+        return price, sum(line.product_uom_qty * line._get_price_limit(line.product_uom_qty, share) for line in self)
+
+    def _get_price_limit(self, qty, share=1.0):
+        """أقل سعر لوحدة تُباع بلا خسارة، أو أعلى سعر لوحدة راجعة (كمية سالبة)."""
+        if qty > 0:
+            return self._get_unit_cost(self.product_uom_id)
+        return self._get_return_price(share) if qty else 0.0
 
     def _get_loss_label(self, qty=None):
         """(نوع الخسارة، اسم الصنف) لرسالة المنع. الخدمة لا ترجع للمحل، فالكمية السالبة منها خصم."""
         self.ensure_one()
         qty = self.product_uom_qty if qty is None else qty
-        if self._is_order_discount() or (qty < 0 and self.product_id.type != 'consu'):
+        products = (self | self.linked_line_ids.filtered('combo_item_id')).product_id
+        if self._is_order_discount() or (qty < 0 and 'consu' not in products.mapped('type')):
             kind = 'discount'
         else:
-            kind = 'sold' if qty > 0 else 'returned'
+            kind = 'returned' if qty < 0 else 'sold'
         return kind, self.product_id.display_name or self.name
 
     @api.model
@@ -212,9 +247,11 @@ class SaleOrderLine(models.Model):
 
     def _get_unit_cost(self, uom):
         """تكلفة وحدة من الصنف (قطعة أو كرتونة) بعملة الطلب. سطر بلا صنف مثل "مصاريف نقل" تكلفته صفر."""
-        return self.product_id and self.product_id._price_compute(
+        if not self.product_id or self.product_id.type == 'combo':
+            return 0.0                                         # تكلفة الكومبو هي تكلفة أصنافه، ولكل صنف سطر
+        return self.product_id._price_compute(
             'standard_price', uom=uom, currency=self.currency_id, company=self.company_id,
-            date=self._get_order_date())[self.product_id.id] or 0.0
+            date=self._get_order_date())[self.product_id.id]
 
     def _get_return_price(self, share=1.0):
         """أعلى سعر نقبل به وحدة راجعة: سعر العميل من البرنامج، أو أقل سعر بيع به الصنف في الطلب نفسه.

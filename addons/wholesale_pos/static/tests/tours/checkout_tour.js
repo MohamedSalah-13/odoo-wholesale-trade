@@ -260,6 +260,24 @@ addTour(
 );
 
 addTour(
+    "wholesale_cashier_quotation_combo",
+    // عرضان بـ 208، وتكلفتهما 200. أودو يحمّل كل صنف في سطر، ونصيب الزيت أقل من تكلفته (140).
+    PosSale.settleNthOrder(1),
+    lineIs(OFFER, "2", "0.00"),
+    lineIs(OIL, "2", "138.66"),
+    lineIs(SUGAR, "2", "69.34"),
+    // نزّل الكاشير سعر السكر: المجموع 198.66، ثم 200.66.
+    typePrice("30"),
+    lineIs(SUGAR, "2", "60.00"),
+    pay("Cash"),
+    isRefused(BELOW_COST + OFFER),
+    backToLine(SUGAR, "2"),
+    typePrice("31"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
     "wholesale_cashier_deposit_over_limit",
     PosSale.downPaymentFirstOrder("+10"),
     pay("Cash"),

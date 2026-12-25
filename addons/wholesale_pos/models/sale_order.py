@@ -67,12 +67,19 @@ class SaleOrder(models.Model):
             in_pos = order.order_line.filtered(lambda line: line.id in sold)
             goods, discounts = in_pos & order._get_goods_lines(), in_pos & order._get_order_discount_lines()
             discount = sum(amount for line in discounts for qty, amount in sold[line.id])
-            goods_total = goods and order._get_goods_total()
+            # السطر الرئيسي للكومبو سعره صفر، فوجوده وحده لا يعني أن معه أصنافًا.
+            goods_total = any(goods.mapped('price_subtotal')) and order._get_goods_total()
             if discount < 0 and not goods_total:
                 # خصم بلا أصناف يُخصم منها: المحل يدفع للعميل.
                 labels += [line._get_loss_label() for line in discounts]
-            for line in goods:
-                labels += line._get_pos_losses(sold[line.id], discount / goods_total if goods_total else 0)
+            discount_rate = discount / goods_total if goods_total else 0
+            for line, lines in order._get_goods_lines()._group_by_combo().items():
+                if not lines & goods:
+                    continue
+                if len(lines) == 1:
+                    labels += lines._get_pos_losses(sold[lines.id], discount_rate)
+                else:
+                    labels += line._get_pos_combo_losses(lines, sold, discount_rate)
         return self.env['sale.order.line']._describe_losses(labels)
 
     def _get_debt_cleared_in_pos(self, pos_lines):
@@ -133,6 +140,34 @@ class SaleOrderLine(models.Model):
             if all(self.currency_id.compare_amounts(net_price, limit) * qty < 0 for limit in limits):
                 labels.append(self._get_loss_label(qty))
         return labels
+
+    def _get_pos_combo_losses(self, lines, sold, discount_rate):
+        """مثل _get_pos_losses، لكن مقارنة واحدة لكومبو كامل. self: سطره الرئيسي، وlines: هو وأصنافه.
+        sold: {رقم السطر: سطوره في الكاشير}. الشاشة تحمّل كل صنف في سطر مستقل، فقد يأخذ العميل بعضها الآن وباقيها
+        في بيعة أخرى. لذلك نوزّع تكلفة الكومبو على أصنافه بنسبة أسعارها في الأمر، فلا يتغير نصيب الصنف بما بيع معه.
+        """
+        self.ensure_one()
+        share = self.order_id._get_discount_share()
+        order_price, order_limit = lines._get_combo_amounts(share)
+        # سعر الأمر نفسه مقبول ولو كان خسارة: المؤكد وافق عليه المدير، وعرض السعر فُحص كله قبل سطوره.
+        limit_rate = order_limit / order_price if order_price and order_limit < order_price else 1
+        price = limit = pieces = 0.0
+        for line in lines:
+            pos_qty = sum(qty for qty, amount in sold[line.id])
+            qty = self._convert_qty(line, pos_qty, 'p2s')
+            line_price = line.price_subtotal / line.product_uom_qty if line.product_uom_qty else 0.0
+            price += sum(amount for qty, amount in sold[line.id]) + qty * line_price * discount_rate
+            # ما زاد على باقي الأمر، أو أمر أُلغي وهو مفتوح في الكاشير: لا اتفاق على سعره، فحدّه هو حد الصنف وحده.
+            is_agreed = self.state != 'cancel' and line._is_same_direction(qty)
+            agreed_qty = min(qty, line._get_open_qty(), key=abs) if is_agreed else 0.0
+            extra_qty = qty - agreed_qty
+            limit += agreed_qty * line_price * share * limit_rate
+            limit += extra_qty * line._get_price_limit(extra_qty, 1 + discount_rate)
+            pieces += pos_qty if line.combo_item_id else 0.0
+        # سعر كل صنف مقرَّب وحده، فنسمح بقرش لكل قطعة.
+        if self.currency_id.compare_amounts(limit - price, abs(pieces) * self.currency_id.rounding) <= 0:
+            return []
+        return [self._get_loss_label(pieces)]
 
     def _get_lines_sold_in_pos(self):
         """سطور الكاشير التي تمت فعلًا، بيعًا ومرتجعًا. أودو يحسب معها المحفوظ والملغي، فيختفي دين حقيقي."""
