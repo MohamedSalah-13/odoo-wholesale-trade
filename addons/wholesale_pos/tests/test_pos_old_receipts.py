@@ -15,13 +15,6 @@ class TestPosOldReceipts(WholesalePosCommon):
         super().setUpClass()
         cls.sugar = cls._product('سكر 1 كيلو', list_price=50, standard_price=30, available_in_pos=True)
 
-    def _collect_order(self, order, *extra_lines):
-        """يؤكد أمر البيع ويحصّله الكاشير كله. extra_lines: ما أضافه الكاشير بنفسه (الصنف، الكمية، السعر)."""
-        order.action_confirm()
-        return self._sell_lines(order.partner_id, self.cash, [
-            (line.product_id, line.product_uom_qty, line.price_unit, line) for line in order.order_line
-        ] + [(*line, None) for line in extra_lines], order)
-
     def _receipt(self):
         """10 زيت بـ 100 وخصم 20% على الأمر، دفع العميل 800. يعيد (الإيصال، سطر الزيت، سطر الخصم)."""
         order = self._order(self.retail, qty=10)

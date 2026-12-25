@@ -28,6 +28,8 @@ const getCost = (line) => (line.product_id.type === "combo" ? 0 : line.product_i
 // قيمة سطر محفوظ أو معروض بإشارته: المرتجع والخصم بالسالب. أودو يكتب قيم طلب المرتجع موجبة.
 const withSign = (line, amount) => Math.abs(amount) * (line.qty * line.price_unit < 0 ? -1 : 1);
 const getPaid = (line) => withSign(line, line.price_subtotal_incl);
+// قيمة سطر في الطلب المفتوح الآن. أودو يكتب price_subtotal_incl عند الحفظ فقط.
+const getAmount = (line) => withSign(line, line.priceIncl);
 const sum = (numbers) => numbers.reduce((total, number) => total + number, 0);
 // أمر البيع قد لا يكون محمَّلًا مع إيصال قديم، ويبقى رقمه.
 const getSaleOrderId = (line) => line.sale_order_origin_id?.id || line.raw.sale_order_origin_id;
@@ -175,7 +177,7 @@ patch(OrderPaymentValidation.prototype, {
                         !["draft", "cancel"].includes(line.order_id?.state)
                 );
             const extras = lines.map((line) =>
-                this._getRefundExtra(line, withSign(line, line.priceIncl), shares)
+                this._getRefundExtra(line, getAmount(line), shares)
             );
             const earlierExtras = earlier.map((line) =>
                 this._getRefundExtra(line, getPaid(line), shares)
@@ -218,10 +220,10 @@ patch(OrderPaymentValidation.prototype, {
     },
 
     // من أمر البيع، أو خدمة بالسالب. أما بضاعة بكمية سالبة فأخذها المحل من العميل.
-    _isReceiptDiscount(line) {
+    _isReceiptDiscount(line, amount = getPaid(line)) {
         const isTakenBack = isGoods(line) && line.qty < 0;
         return (
-            getPaid(line) < 0 &&
+            amount < 0 &&
             !isTakenBack &&
             !this._isDeposit(line) &&
             !isProgramDiscount(line)
@@ -233,13 +235,39 @@ patch(OrderPaymentValidation.prototype, {
         return line.product_id.id === this.pos.config.down_payment_product_id?.id;
     },
 
-    // أعلى سعر نقبل به قطعة راجعة: سعر العميل، أو أقل سعر بيعت به في الطلب نفسه. وقرش للتقريب.
+    // أعلى سعر نقبل به قطعة راجعة: سعر العميل، أو أقل سعر بيعت به في الطلب نفسه بعد خصمه. وقرش للتقريب.
     _getReturnPrice(line) {
         const sold = this.order.lines.filter(
             (other) => other.qty > 0 && other.product_id.id === line.product_id.id
         );
-        const prices = [getCustomerPrice(line, Math.abs(line.qty)), ...sold.map(getNetPrice)];
+        const prices = sold.map((other) => this._getPriceAfterDiscounts(other));
+        prices.push(getCustomerPrice(line, Math.abs(line.qty)));
         return Math.min(...prices) + this.pos.currency.rounding;
+    },
+
+    // سعر قطعة بيعت، بعد نصيبها من سطور الخصم في الطلب نفسه. مثال: 100 وخصم 20% = 80.
+    // خصم أمر البيع لأصنافه وحدها، وهو محسوب على الجديد ناقص الراجع المكتوب في الأمر.
+    // أما ما أرجعه الكاشير بنفسه فلا يغيّر نصيب غيره. القاعدة نفسها في pos_order_line.py على السيرفر.
+    _getPriceAfterDiscounts(line) {
+        const lines = this.order.lines.filter((other) => !this._isDeposit(other));
+        const isDiscount = (other) => this._isReceiptDiscount(other, getAmount(other));
+        const goods = lines.filter(
+            (other) =>
+                !isDiscount(other) &&
+                (other.qty > 0 || other.sale_order_line_id?.product_uom_qty < 0)
+        );
+        let share = 1;
+        for (const discount of lines.filter(isDiscount)) {
+            const orderId = getSaleOrderId(discount);
+            const discounted = goods.filter(
+                (other) => !orderId || getSaleOrderId(other) === orderId
+            );
+            const total = sum(discounted.map(getAmount));
+            if (discounted.includes(line) && this.pos.currency.isPositive(total)) {
+                share += getAmount(discount) / total;
+            }
+        }
+        return getNetPrice(line) * Math.max(share, 0);
     },
 
     // الرصيد وعروض الأسعار تتغير من أكثر من جهاز، لذلك نسأل السيرفر ولا نعتمد على نسخة المتصفح.

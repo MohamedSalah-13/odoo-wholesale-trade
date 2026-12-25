@@ -6,6 +6,8 @@ from odoo.tests import HttpCase, new_test_user, tagged
 
 from .common import WholesalePosCommon
 
+RETURN_TOO_HIGH = 'أصناف راجعة بسعر أعلى من سعر بيعها للعميل: %s'
+
 
 @tagged('post_install', '-at_install')
 class TestCheckoutScreen(WholesalePosCommon, HttpCase):
@@ -116,6 +118,32 @@ class TestCheckoutScreen(WholesalePosCommon, HttpCase):
         self.assertEqual(order.lines.sale_order_line_id, sale_order.order_line)
         self.assertEqual(order.amount_total, -800)
         self.assertFalse(self._notes(order))
+
+    def test_cashier_return_beside_a_discounted_order(self):
+        """أمر فيه 10 زيت بـ 100 وخصم 20%، وأضاف الكاشير 9 راجعة بـ 100: يخرج العميل بقطعة ومعها 100. ثم بـ 80."""
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        sale_order = self._order(self.retail, qty=10)
+        self._discount(sale_order, 0.2)
+        discount = sale_order.order_line[-1].product_id.sudo()
+        discount.name = 'خصم'
+        sale_order.action_confirm()
+        order = self._run_tour('wholesale_cashier_return_beside_a_discounted_order')
+        self.assertEqual(self._lines(order), [(self.product, -9, 80), (self.product, 10, 100), (discount, 1, -200)])
+        self.assertEqual(order.lines[1:].sale_order_line_id, sale_order.order_line)
+        self.assertFalse(order.lines[0].sale_order_origin_id)
+        self.assertFalse(self._notes(order))
+
+    def test_manager_return_beside_a_discounted_order(self):
+        """100 زيت جديدة و50 راجعة في الأمر، وخصم 20% على الفرق: 80 للقطعة. ومعها 40 راجعة بيد المدير بـ 90."""
+        self.pos_manager.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        sale_order = self._order(self.retail, qty=100)
+        sale_order.order_line = [Command.create({'product_id': self.product.id, 'product_uom_qty': -50})]
+        self._discount(sale_order, 0.2)
+        sale_order.order_line[-1].product_id.sudo().name = 'خصم'
+        order = self._run_tour('wholesale_manager_return_beside_a_discounted_order', self.pos_manager)
+        self.assertEqual(order.amount_total, 400)                      # 10000 - 5000 - 1000 - 3600
+        # ما رآه المدير في الشاشة هو ما سجّله السيرفر.
+        self.assertIn(RETURN_TOO_HIGH % self.product.name, self._notes(order).body)
 
     def test_cashier_deposit_over_limit(self):
         """عربون 10% على عرض سعر بـ 800: الباقي يصبح دينًا فوق الحد (500)."""
