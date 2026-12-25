@@ -1,0 +1,4 @@
+id,name,model_id,group_id/id,operation,domain
+access_branch_user,branch.user,wholesale.branch,base.group_user,r,
+access_branch_system,branch.system,wholesale.branch,base.group_system,crud,
+branch_company_rule,Branch multi-company,wholesale.branch,,crud,"[('company_id', 'in', company_ids)]"
