@@ -4,6 +4,9 @@ from odoo import api, models
 
 from .sale_order import PAID_IN_POS, SOLD_STATES, IgnoredPosOrder
 
+# مثل LOSS_PROBLEMS، لمرتجع من إيصال قديم. النص نفسه في payment_rules.js.
+REFUND_PROBLEM = 'أصناف راجعة بأكثر مما دفعه العميل بعد خصم الإيصال: %s'
+
 
 class PosOrder(models.Model):
     _inherit = 'pos.order'
@@ -58,6 +61,10 @@ class PosOrder(models.Model):
             (line.sale_order_line_id.id, line.qty, line._get_signed_amount('price_subtotal'))
             for line in self.lines
             if line.sale_order_line_id and not line.refunded_orderline_id])
+        refunded = self._get_lines_refunded_too_high()
+        if refunded:
+            names = dict.fromkeys((line.combo_parent_id or line).product_id.display_name for line in refunded)
+            problems.append(REFUND_PROBLEM % '، '.join(names))
 
         on_account = sum(self.payment_ids.filtered(
             lambda payment: payment.payment_method_id.type == 'pay_later').mapped('amount'))
@@ -71,3 +78,38 @@ class PosOrder(models.Model):
             if credit_problem:
                 problems.append(credit_problem)
         return problems
+
+    def _get_lines_refunded_too_high(self):
+        """السطور التي يأخذ العميل فيها أكثر مما دفعه في إيصاله القديم، بعد خصم الإيصال.
+        شاشة المرتجع تُرجع ما اختاره الكاشير فقط، فقد يُرجع الصنف وينسى سطر الخصم.
+        القاعدة نفسها في شاشة الكاشير، انظر _getLinesRefundedTooHigh في payment_rules.js.
+        """
+        self.ensure_one()
+        too_high = self.env['pos.order.line']
+        # sudo: الإيصال قد يكون من أمر بيع لا يراه الكاشير، والنتيجة رسالة فقط.
+        refund_lines = self.sudo().lines.filtered('refunded_orderline_id')
+        for receipt, lines in refund_lines.grouped(lambda line: line.refunded_orderline_id.order_id).items():
+            shares = receipt._get_paid_shares()
+            earlier = receipt.lines.refund_orderline_ids.filtered(
+                lambda line: line.order_id != self and line.order_id.state in SOLD_STATES)
+            extras = {line: line._get_refund_extra(shares) for line in lines}
+            # خصم رجع من قبل بلا أصنافه يُحسب للعميل. أما خسارة قديمة فوافق عليها المدير ولا تتكرر.
+            total = sum(extras.values()) + min(sum(line._get_refund_extra(shares) for line in earlier), 0.0)
+            # قيمة كل سطر مقرَّبة وحدها، فنسمح بقرش لكل سطر.
+            if receipt.currency_id.compare_amounts(total, receipt.currency_id.rounding * len(lines | earlier)) > 0:
+                too_high += lines.filtered(lambda line: extras[line] > 0)
+        return too_high
+
+    def _get_paid_shares(self):
+        """{سطر الإيصال: ما دفعه العميل من سعره بعد الخصم}. مثال: خصم 20% = 0.8. وما ليس فيه لا خصم عليه."""
+        self.ensure_one()
+        sold = self.lines.filtered(lambda line: not line._is_deposit() and line._get_signed_amount() > 0)
+        shares = dict.fromkeys(sold, 1.0)
+        for discount in self.lines.filtered(lambda line: line._is_receipt_discount()):
+            # خصم أمر البيع لأصناف الأمر وحدها، وليس لما أضافه الكاشير معها.
+            order = discount.sale_order_origin_id
+            goods = order and sold.filtered(lambda line: line.sale_order_origin_id == order) or sold
+            total = sum(line._get_signed_amount() for line in goods)
+            for line in goods:
+                shares[line] += discount._get_signed_amount() / total
+        return {line: max(share, 0.0) for line, share in shares.items()}

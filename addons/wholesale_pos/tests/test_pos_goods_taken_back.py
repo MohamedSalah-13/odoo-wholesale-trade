@@ -104,6 +104,65 @@ class TestPosGoodsTakenBack(WholesalePosCommon):
         self.assertIn('أصناف راجعة', self._notes(self._sell_lines(self.wholesale, self.cash, [
             (self.product, 10, 80, order.order_line[0]), (self.product, -2, 200, order.order_line[1])], order)).body)
 
+    def test_sold_cheaper_at_the_checkout_than_in_the_order(self):
+        """100 زيت جديدة و90 راجعة، كلها بـ 80. نزّل الكاشير الجديدة إلى 70: يأخذ العميل 10 قطع ومعها 200 جنيه."""
+        returned = RETURNED % self.product.name
+        for state in ('draft', 'sale'):
+            with self.subTest(state=state):
+                order = self._order(self.wholesale, qty=100)
+                order.order_line = [Command.create({'product_id': self.product.id, 'product_uom_qty': -90})]
+                if state == 'sale':
+                    order.action_confirm()
+                new, old = order.order_line.ids
+                self.assertFalse(self._below_cost(order, (new, 100, 8000), (old, -90, -7200)))
+                self.assertEqual(self._below_cost(order, (new, 100, 7000), (old, -90, -7200)), returned)
+                self.assertFalse(self._below_cost(order, (new, 100, 7000), (old, -90, -6300)))
+                self.assertEqual(self._below_cost(order, (new, 100, 7000), (old, -90, -6390)), returned)    # 71
+                # قطعة واحدة بسعر أقل تكفي، ولو في سطر وحدها.
+                self.assertEqual(self._below_cost(order, (new, 99, 7920), (new, 1, 75), (old, -90, -7200)), returned)
+                # السعر الأعلى لا يغيّر شيئًا، ولا سعر صنف آخر.
+                self.assertFalse(self._below_cost(order, (new, 100, 9000), (old, -90, -7200)))
+        pos_order = self._sell_lines(self.wholesale, self.cash, [
+            (self.product, 100, 70, order.order_line[0]), (self.product, -90, 80, order.order_line[1])], order)
+        self.assertEqual(pos_order.amount_total, -200)
+        self.assertIn(returned, self._notes(pos_order).body)
+
+    def test_approved_return_price_with_a_cheaper_sale(self):
+        """وافق مدير المبيعات على راجع بـ 85 مع بيع بـ 80. لو نزل البيع إلى 75 فلم يوافق أحد على الاثنين معًا."""
+        order = self._order(self.wholesale, qty=10)
+        order.order_line = [Command.create({
+            'product_id': self.product.id, 'product_uom_qty': -2, 'price_unit': 85})]
+        order.with_user(self.manager).action_confirm()
+        new, old = order.order_line.ids
+        self.assertFalse(self._below_cost(order, (new, 10, 800), (old, -2, -170)))
+        self.assertEqual(self._below_cost(order, (new, 10, 750), (old, -2, -170)), RETURNED % self.product.name)
+        self.assertFalse(self._below_cost(order, (new, 10, 750), (old, -2, -150)))
+
+    def test_cheaper_sale_with_an_order_discount(self):
+        """خصم 10% على الأمر: 100 تصبح 90. زاد الكاشير الخصم فنزل السعران معًا، ثم نزّل سعر الجديدة وحده."""
+        order = self._order(self.retail, qty=10)
+        order.order_line = [Command.create({'product_id': self.product.id, 'product_uom_qty': -5})]
+        self._discount(order, 0.1)
+        order.action_confirm()
+        new, old, discount = order.order_line.ids
+        self.assertFalse(self._below_cost(order, (new, 10, 1000), (old, -5, -500), (discount, 1, -50)))
+        self.assertFalse(self._below_cost(order, (new, 10, 1000), (old, -5, -500), (discount, 1, -75)))
+        self.assertEqual(self._below_cost(order, (new, 10, 900), (old, -5, -500), (discount, 1, -50)),
+                         RETURNED % self.product.name)
+        self.assertFalse(self._below_cost(order, (new, 10, 900), (old, -5, -450), (discount, 1, -50)))
+        # حذف سطر الخصم: كتبه في سعر الجديدة ونسي الراجعة.
+        self.assertFalse(self._below_cost(order, (new, 10, 900), (old, -5, -450)))
+
+    def test_cheaper_sale_in_dozens(self):
+        """الجديدة بالدستة (1200) والراجعة بالقطعة. نزّل الكاشير القطعة من 100 إلى 90."""
+        order = self._order(self.retail, product_uom_id=self.dozen.id)
+        order.order_line = [Command.create({'product_id': self.product.id, 'product_uom_qty': -6})]
+        order.action_confirm()
+        new, old = order.order_line.ids
+        self.assertFalse(self._below_cost(order, (new, 12, 1200), (old, -6, -600)))
+        self.assertEqual(self._below_cost(order, (new, 12, 1080), (old, -6, -600)), RETURNED % self.product.name)
+        self.assertFalse(self._below_cost(order, (new, 12, 1080), (old, -6, -540)))
+
     def test_goods_the_shop_takes_twice(self):
         """أخذ المحل 2 من الأربعة (فأصبح على العميل 640) وردّهما ثم أخذهما: لا دين جديد."""
         self.wholesale.credit_limit = 640

@@ -203,6 +203,33 @@ class TestPosComboOrders(WholesalePosCommon):
         self.assertEqual(
             self._collect(order, *sold, (-2, 0), (-2, -160), (-2, -81), (1, -24)), RETURNED % 'عرض رمضان')
 
+    def test_combo_sold_cheaper_at_the_checkout_than_in_the_order(self):
+        """10 كومبو جديدة و9 راجعة، كلها بـ 120. نزّل الكاشير الجديدة إلى 100: يأخذ العميل واحدًا ومعه 80 جنيهًا."""
+        returned = RETURNED % 'عرض رمضان'
+        for confirm_as in (None, self.salesman):
+            with self.subTest(confirm_as=confirm_as and confirm_as.login):
+                order = self._offer(120, 10)
+                self._add_combo(order, self.combo, -9)
+                if confirm_as:
+                    order.with_user(confirm_as).action_confirm()
+                full_price, cheaper = ((-9, 0), (-9, -720), (-9, -360)), ((-9, 0), (-9, -600), (-9, -300))
+                self.assertFalse(self._collect(order, (10, 0), (10, 800), (10, 400), *full_price))
+                sold = (10, 0), (10, 666.7), (10, 333.3)
+                self.assertEqual(self._collect(order, *sold, *full_price), returned)
+                self.assertFalse(self._collect(order, *sold, *cheaper))
+        self.assertIn(returned, self._sell_offer(
+            order, (10, 0), (10, 66.67), (10, 33.33), (-9, 0), (-9, 80), (-9, 40)))
+
+    def test_piece_sold_cheaper_and_taken_back_in_a_combo(self):
+        """زيت وحده بـ 100، وكومبو راجع بـ 140 (صنفاه وحدهما بـ 150). نزّل الكاشير الزيت إلى 90 ثم إلى 80."""
+        order = self._offer(140, -1, lines=[{'product_id': self.product.id, 'product_uom_qty': 5}])
+        order.action_confirm()
+        combo = (-1, 0), (-1, -93.33), (-1, -46.67)
+        self.assertFalse(self._collect(order, *combo, (5, 500)))
+        self.assertFalse(self._collect(order, *combo, (5, 450)))
+        self.assertEqual(self._collect(order, *combo, (5, 400)), RETURNED % 'عرض رمضان')
+        self.assertFalse(self._collect(order, (-1, 0), (-1, -85), (-1, -45), (5, 400)))
+
     def test_combo_of_services_taken_back(self):
         """التوصيل لا يرجع للمحل، فردّ ثمنه خصم يحتاج موافقة المدير."""
         delivery = self.env['product.product'].create({

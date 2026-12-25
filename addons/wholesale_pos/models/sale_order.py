@@ -76,13 +76,15 @@ class SaleOrder(models.Model):
                     labels.append(line._get_loss_label())
                 for goods_line, rate in rates.items():
                     discount_rates[goods_line] += rate
+            lowered_prices = order._get_pos_lowered_prices(goods, sold, discount_rates)
             for line, lines in order._get_goods_lines()._group_by_combo().items():
                 if not lines & goods:
                     continue
                 if len(lines) == 1:
-                    labels += lines._get_pos_losses(sold[lines.id], discount_rates[lines])
+                    labels += lines._get_pos_losses(
+                        sold[lines.id], discount_rates[lines], lowered_prices.get(lines.product_id))
                 else:
-                    labels += line._get_pos_combo_losses(lines, sold, discount_rates)
+                    labels += line._get_pos_combo_losses(lines, sold, discount_rates, lowered_prices)
         return self.env['sale.order.line']._describe_losses(labels)
 
     def _get_pos_discount_rates(self, discount, goods, sold):
@@ -105,6 +107,23 @@ class SaleOrder(models.Model):
         if not any(amounts[line] * total > 0 for line in goods):
             return {}
         return dict.fromkeys(goods, discount / total)
+
+    def _get_pos_lowered_prices(self, goods, sold, discount_rates):
+        """{الصنف: أقل سعر باع به الكاشير قطعة منه}، لو نزل عن سعر الأمر. القطعة الراجعة منه لا ترجع بأعلى منه.
+        الموافقة على سعر الراجع كانت مع سعر البيع في الأمر، فلولا هذا لباع 100 قطعة بالتكلفة وأخذ 90 بسعر الأمر.
+        """
+        self.ensure_one()
+        share, rounding, lowered_prices = self._get_discount_share(), self.currency_id.rounding, {}
+        for line in goods:
+            price = line._get_price_per_piece()
+            for qty, amount in sold[line.id]:
+                if qty <= 0:
+                    continue
+                net_price = amount / qty + price * discount_rates[line]
+                # قرش لفرق التقريب.
+                if self.currency_id.compare_amounts(net_price, price * share - rounding) < 0:
+                    lowered_prices[line.product_id] = min(net_price, lowered_prices.get(line.product_id, net_price))
+        return lowered_prices
 
     def _get_debt_cleared_in_pos(self, pos_lines):
         """كم ينقص دين هذا الطلب لو بيعت سطور الكاشير هذه. الزيادة على المطلوب لا تنقص شيئًا.
@@ -154,14 +173,19 @@ class SaleOrderLine(models.Model):
             return self.order_id._get_discount_share()
         return 1 + discount_rate
 
-    def _get_pos_losses(self, pos_lines, discount_rate):
+    def _get_price_per_piece(self):
+        """سعر القطعة في الأمر قبل خصم الأمر. الكاشير يبيع بالقطعة، والأمر قد يكون بالكرتونة."""
+        pieces = self._convert_qty(self, self.product_uom_qty, 's2p')
+        return self.price_subtotal / pieces if pieces else 0.0
+
+    def _get_pos_losses(self, pos_lines, discount_rate, lowered_price=None):
         """خسائر بيع هذا السطر في الكاشير، انظر _get_loss_label. pos_lines: انظر _get_pos_qty.
         discount_rate: مجموع نصيب السطر من سطور الخصم، انظر _get_pos_discount_rates.
+        lowered_price: لو باع الكاشير الصنف نفسه بأقل من سعر الأمر، انظر _get_pos_lowered_prices.
         """
         self.ensure_one()
         share, piece = self.order_id._get_discount_share(), self.product_id.uom_id
-        pieces = self._convert_qty(self, self.product_uom_qty, 's2p')
-        price = self.price_subtotal / pieces if pieces else 0.0
+        price = self._get_price_per_piece()
         sold_qty = self._get_pos_qty(pos_lines)
         pos_share = self._get_pos_share(sold_qty, discount_rate)
         is_approved = self.state == 'sale' and self.product_uom_id.compare(
@@ -172,7 +196,9 @@ class SaleOrderLine(models.Model):
                 continue
             limits = [self._get_unit_cost(piece) if qty > 0
                       else self.product_uom_id._compute_price(self._get_return_price(pos_share), piece)]
-            if is_approved and self._is_same_direction(qty):
+            if qty < 0 and lowered_price is not None:
+                limits = [min(*limits, lowered_price + self.currency_id.rounding)]
+            elif is_approved and self._is_same_direction(qty):
                 # مدير المبيعات وافق على هذا السعر لهذه الكمية ولو كان خسارة. قرش لفرق التقريب.
                 limits.append(price * share - math.copysign(self.currency_id.rounding, qty))
             net_price = amount / qty + price * discount_rate
@@ -181,7 +207,7 @@ class SaleOrderLine(models.Model):
                 labels.append(self._get_loss_label(qty))
         return labels
 
-    def _get_pos_combo_losses(self, lines, sold, discount_rates):
+    def _get_pos_combo_losses(self, lines, sold, discount_rates, lowered_prices):
         """مثل _get_pos_losses، لكن مقارنة واحدة لكومبو كامل. self: سطره الرئيسي، وlines: هو وأصنافه.
         sold: {رقم السطر: سطوره في الكاشير}. الشاشة تحمّل كل صنف في سطر مستقل، فقد يأخذ العميل بعضها الآن وباقيها
         في بيعة أخرى. لذلك نوزّع تكلفة الكومبو على أصنافه بنسبة أسعارها في الأمر، فلا يتغير نصيب الصنف بما بيع معه.
@@ -202,8 +228,13 @@ class SaleOrderLine(models.Model):
             is_agreed = self.state != 'cancel' and line._is_same_direction(qty)
             agreed_qty = min(qty, line._get_open_qty(), key=abs) if is_agreed else 0.0
             extra_qty = qty - agreed_qty
-            limit += agreed_qty * line_price * share * limit_rate
-            limit += extra_qty * line._get_price_limit(extra_qty, line._get_pos_share(qty, discount_rate))
+            agreed_limit = line_price * share * limit_rate
+            extra_limit = line._get_price_limit(extra_qty, line._get_pos_share(qty, discount_rate))
+            if qty < 0 and line.product_id in lowered_prices:
+                lowered_limit = line.product_id.uom_id._compute_price(
+                    lowered_prices[line.product_id] + self.currency_id.rounding, line.product_uom_id)
+                agreed_limit, extra_limit = min(agreed_limit, lowered_limit), min(extra_limit, lowered_limit)
+            limit += agreed_qty * agreed_limit + extra_qty * extra_limit
             pieces += pos_qty if line.combo_item_id else 0.0
         # سعر كل صنف مقرَّب وحده، فنسمح بقرش لكل قطعة.
         if self.currency_id.compare_amounts(limit - price, abs(pieces) * self.currency_id.rounding) <= 0:
