@@ -10,6 +10,7 @@ import * as Dialog from "@point_of_sale/../tests/generic_helpers/dialog_util";
 import * as Offline from "@point_of_sale/../tests/generic_helpers/offline_util";
 import * as Order from "@point_of_sale/../tests/generic_helpers/order_widget_util";
 import * as Chrome from "@point_of_sale/../tests/pos/tours/utils/chrome_util";
+import * as Combo from "@point_of_sale/../tests/pos/tours/utils/combo_popup_util";
 import * as FeedbackScreen from "@point_of_sale/../tests/pos/tours/utils/feedback_screen_util";
 import * as PaymentScreen from "@point_of_sale/../tests/pos/tours/utils/payment_screen_util";
 import * as ProductConfigurator from "@point_of_sale/../tests/pos/tours/utils/product_configurator_util";
@@ -24,7 +25,9 @@ const DELIVERY = "توصيل";
 const JUICE = "عصير 1 لتر";
 const TUNA = "تونة";
 const CHEESE = "جبنة رومي";
+const OFFER = "عرض رمضان";
 const BELOW_COST = "أصناف سعرها أقل من التكلفة: ";
+const RETURN_TOO_HIGH = "أصناف راجعة بسعر أعلى من سعر بيعها للعميل: ";
 const ORDER_NOT_CHECKED = "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من أسعار أمر البيع.";
 const LIMIT_NOT_CHECKED = "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من حد ائتمان العميل.";
 
@@ -46,9 +49,9 @@ const pay = (method) => [
     PaymentScreen.clickValidate(),
 ];
 // أودو يلغي تحديد السطر عند الرجوع من شاشة الدفع.
-const backToLine = (product) => [
+const backToLine = (product, quantity) => [
     PaymentScreen.clickBackToProductScreen(),
-    ProductScreen.clickLine(product),
+    ProductScreen.clickLine(product, quantity),
 ];
 const isSold = () => [FeedbackScreen.isShown(), FeedbackScreen.isContinueEnabled()];
 
@@ -61,6 +64,14 @@ const addVariant = (variant) => [
 const variantIs = (attributeLine, price) =>
     Order.hasLine({ productName: JUICE, attributeLine, quantity: "1", price });
 const addLot = (product, lot) => [add(product), Lots.enterLotNumber(lot, "lot"), Dialog.isNot()];
+// العرض: زيتان، ومعهما صنف يختاره العميل.
+const addOffer = (choice) => [
+    add(OFFER),
+    Combo.clickQtyBtnAdd(OIL),
+    Combo.select(choice),
+    Dialog.confirm(),
+    Dialog.isNot(),
+];
 
 // true: بلا رسالة أودو العامة عن انقطاع الاتصال، لأننا نختبر رسائلنا.
 const disconnect = () => Offline.setOfflineMode(true);
@@ -183,7 +194,7 @@ addTour(
         "رجوع",
         ".btn-secondary",
         BELOW_COST + OIL,
-        "أصناف راجعة بسعر أعلى من سعر بيعها للعميل: " + SUGAR,
+        RETURN_TOO_HIGH + SUGAR,
         "خصم يحتاج موافقة المدير: " + DELIVERY
     ),
     PaymentScreen.isShown(),
@@ -329,6 +340,67 @@ addTour(
     backToLine(CHEESE),
     typeDiscount("0"),
     pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_cashier_combo",
+    // العرض بـ 216. مع الجبنة الغالية تكلفته 290.
+    addOffer(CHEESE),
+    lineIs(OFFER, "1", "216.00"),
+    pay("Cash"),
+    isRefused(BELOW_COST + OFFER),
+    backToLine(OFFER),
+    press("⌫", "⌫"),
+    Order.doesNotHaveLine(),
+    // مع السكر تكلفته 164.16: خصم 25% خسارة، وخصم 24% بالتكلفة بالضبط مع أن الزيت وحده بخسارة.
+    // وكل صنف سعره مقرَّب وحده، فمجموعها 164.15: قرش لا يمنع البيع.
+    addOffer(SUGAR),
+    press("2"),
+    typeDiscount("25"),
+    lineIs(OFFER, "2", "324.00"),
+    pay("Cash"),
+    isRefused(BELOW_COST + OFFER),
+    backToLine(OFFER, "2"),
+    typeDiscount("24"),
+    pay("Cash"),
+    isSold(),
+    FeedbackScreen.clickNextOrder(),
+    // عرض راجع بلا إيصال، وعميل الجملة يشتري أصنافه وحدها بـ 200.
+    chooseCustomer("عميل جملة"),
+    addOffer(SUGAR),
+    press("+/-"),
+    lineIs(OFFER, "-1", "-216.00"),
+    pay("Cash"),
+    isRefused(RETURN_TOO_HIGH + OFFER),
+    backToLine(OFFER, "-1"),
+    // فك العرض: كل صنف يصبح سطرًا عاديًا بسعر العميل.
+    ProductScreen.clickControlButtonMore(),
+    ProductScreen.clickBreakCombo(),
+    Order.doesNotHaveLine({ productName: OFFER }),
+    lineIs(OIL, "-2", "-160.00"),
+    lineIs(SUGAR, "-1", "-40.00"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_manager_combo",
+    // عرض راجع بـ 216، وفي الطلب نفسه عرضان بخصم 10%، أي أن الزيت بيع بـ 77.76.
+    addOffer(SUGAR),
+    press("+/-"),
+    lineIs(OFFER, "-1", "-216.00"),
+    addOffer(CHEESE),
+    press("2"),
+    typeDiscount("10"),
+    lineIs(OFFER, "2", "388.80"),
+    pay("Cash"),
+    managerAnswers(
+        "متابعة البيع",
+        ".btn-primary",
+        BELOW_COST + OFFER,
+        RETURN_TOO_HIGH + OFFER
+    ),
     isSold()
 );
 

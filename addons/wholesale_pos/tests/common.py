@@ -32,15 +32,16 @@ class WholesalePosCommon(WholesaleCommon):
             lambda line: line.product_id == product and not line.is_downpayment)
         return self._sell_lines(partner, method, [(product, qty, price, order_line)], sale_order, **options)
 
-    def _sell_lines(self, partner, method, lines, sale_order=None, invoice=False, refund_of=None):
+    def _sell_lines(self, partner, method, lines, sale_order=None, invoice=False, refund_of=None, combos=None):
         """يرسل طلبًا للسيرفر بالشكل نفسه الذي ترسله شاشة الكاشير، ومعه ضريبة الصنف.
         lines: (الصنف، الكمية، السعر، سطر أمر البيع). method=None: الطلب محفوظ ولم يُدفع بعد.
+        combos: {ترتيب سطر الصنف: ترتيب سطر الكومبو الذي هو جزء منه}.
         """
         taxes = self.product.taxes_id
         uuid, untaxed, total = str(uuid4()), 0, 0
         sign = -1 if refund_of else 1                      # شاشة الكاشير ترسل قيم سطور المرتجع موجبة
-        commands = []
-        for product, qty, price, order_line in lines:
+        commands, uuids = [], [str(uuid4()) for _line in lines]
+        for line_uuid, (product, qty, price, order_line) in zip(uuids, lines):
             amounts = taxes.compute_all(price, quantity=qty, product=product, partner=partner)
             untaxed += amounts['total_excluded']
             total += amounts['total_included']
@@ -48,10 +49,11 @@ class WholesalePosCommon(WholesaleCommon):
                 'product_id': product.id, 'qty': qty, 'price_unit': price, 'discount': 0,
                 'price_subtotal': sign * amounts['total_excluded'],
                 'price_subtotal_incl': sign * amounts['total_included'],
-                'tax_ids': [Command.set(taxes.ids)], 'uuid': str(uuid4()),
+                'tax_ids': [Command.set(taxes.ids)], 'uuid': line_uuid,
                 'sale_order_origin_id': sale_order and sale_order.id,
                 'sale_order_line_id': order_line.id if order_line else False,
-                'refunded_orderline_id': refund_of and refund_of.lines.id}))
+                'refunded_orderline_id': refund_of and refund_of.lines.filtered(
+                    lambda line: line.product_id == product).id}))
         self.env['pos.order'].with_user(self.cashier).sync_from_ui([{
             'uuid': uuid, 'name': 'Order %s' % uuid, 'state': 'paid' if method else 'draft',
             'is_refund': bool(refund_of),
@@ -59,12 +61,26 @@ class WholesalePosCommon(WholesaleCommon):
             'to_invoice': invoice, 'sequence_number': 1,
             'amount_total': total, 'amount_paid': total if method else 0,
             'amount_tax': total - untaxed, 'amount_return': 0, 'lines': commands,
+            # السطر الجديد لا رقم له بعد، فتربط الشاشة أصناف الكومبو بسطره الرئيسي بهذا الشكل.
+            'relations_uuid_mapping': {'pos.order.line': {
+                uuids[piece]: {'combo_parent_id': uuids[combo]} for piece, combo in (combos or {}).items()}},
             'payment_ids': [Command.create({'payment_method_id': method.id, 'amount': total})] if method else [],
         }])
         order = self.env['pos.order'].search([('uuid', '=', uuid)])
         self.assertEqual(order.state, 'paid' if method else 'draft')
         self.wholesale.invalidate_recordset()
         return order
+
+    @classmethod
+    def _combo(cls, name, price, *choices):
+        """صنف كومبو. choices: لكل اختيار صنف واحد، أو أصناف يختار الكاشير واحدًا منها."""
+        return cls.env['product.product'].create({
+            'name': name, 'type': 'combo', 'list_price': price, 'available_in_pos': True,
+            'taxes_id': [Command.clear()],
+            'combo_ids': [Command.create({
+                'name': products[0].name,
+                'combo_item_ids': [Command.create({'product_id': product.id}) for product in products],
+            }) for products in choices]})
 
     def _change_payment(self, order, *payments):
         """الكاشير رجع إلى شاشة الدفع بعد التصديق وغيّر المدفوعات. payments: (طريقة الدفع، المبلغ)."""

@@ -14,23 +14,40 @@ class PosOrderLine(models.Model):
     def _get_loss_label(self):
         """(نوع الخسارة، اسم الصنف) لسطر أضافه الكاشير بنفسه، أو False.
         القاعدة نفسها في شاشة الكاشير، انظر _getLossKind في payment_rules.js.
+        الكومبو (عدة أصناف بسعر واحد): أودو يوزّع سعره على أصنافه دون النظر إلى تكلفة كل منها،
+        فنقارن المجموع مرة واحدة مع سطره الرئيسي.
         """
         self.ensure_one()
-        order, product, currency = self.order_id, self.product_id, self.currency_id
-        # الكومبو وأزرار الخصم الجاهزة: انظر الحدود في README. وأمر البيع يُفحص بسعره هو.
-        if not self.qty or self._is_combo() or self._is_program_discount() or self.sale_order_origin_id:
+        currency, name = self.currency_id, self.product_id.display_name
+        # أزرار الخصم الجاهزة: انظر الحدود في README. وأمر البيع يُفحص بسعره هو.
+        if not self.qty or self.combo_parent_id or self._is_program_discount() or self.sale_order_origin_id:
             return False
+        pieces = self | self.combo_line_ids
+
+        def total(get_amount):
+            """المجموع لوحدة واحدة من السطر."""
+            return sum(get_amount(piece) * (piece.qty / self.qty) for piece in pieces)
+
         if self.qty > 0:
-            cost = product._price_compute(
-                'standard_price', currency=currency, company=self.company_id, date=order.date_order)[product.id]
-            price = self._get_signed_amount('price_subtotal') / self.qty
-            return currency.compare_amounts(price, cost) < 0 and ('sold', product.display_name)
+            price = sum(piece._get_signed_amount('price_subtotal') for piece in pieces) / self.qty
+            # أصناف الكومبو كل سعر منها مقرَّب وحده: نسمح بقرش لكل قطعة.
+            price += total(lambda piece: currency.rounding if piece.combo_parent_id else 0.0)
+            cost = total(lambda piece: piece._get_unit_cost())
+            return currency.compare_amounts(price, cost) < 0 and ('sold', name)
         if self.refunded_orderline_id:
             return False                                      # مرتجع من إيصال قديم: بسعره يوم البيع
-        is_goods = product.type == 'consu'
-        limit = self._get_return_price() if is_goods else 0.0
-        return currency.compare_amounts(self._get_net_price(), limit) > 0 and (
-            'returned' if is_goods else 'discount', product.display_name)
+        goods = pieces.filtered(lambda piece: piece.product_id.type == 'consu')
+        limit = total(lambda piece: piece._get_return_price() if piece in goods else 0.0)
+        price = total(lambda piece: piece._get_net_price())
+        return currency.compare_amounts(price, limit) > 0 and ('returned' if goods else 'discount', name)
+
+    def _get_unit_cost(self):
+        product = self.product_id
+        if product.type == 'combo':
+            return 0.0                                        # تكلفته هي تكلفة أصنافه، ولكل صنف سطر
+        return product._price_compute(
+            'standard_price', currency=self.currency_id, company=self.company_id,
+            date=self.order_id.date_order)[product.id]
 
     def _get_return_price(self):
         """أعلى سعر نقبل به قطعة راجعة، كما يُكتب في الشاشة: سعر العميل، أو أقل سعر بيعت به في الطلب نفسه."""
@@ -43,14 +60,11 @@ class PosOrderLine(models.Model):
             price = order.pricelist_id._get_product_price(
                 product.with_context(**product._get_product_price_context(self.attribute_value_ids)),
                 abs(self.qty), currency=self.currency_id, date=order.date_order)
-        sold = order.lines.filtered(lambda line: line.product_id == product and line.qty > 0 and not line._is_combo())
+        sold = order.lines.filtered(lambda line: line.product_id == product and line.qty > 0)
         return min([price, *(line._get_net_price() for line in sold)]) + self.currency_id.rounding    # قرش للتقريب
 
     def _get_net_price(self):
         return self.price_unit * (1 - self.discount / 100)
-
-    def _is_combo(self):
-        return bool(self.combo_parent_id or self.combo_line_ids)
 
     def _is_program_discount(self):
         """خصم أضافه أودو بنفسه من pos_discount أو pos_loyalty، لو رُكّب أحدهما."""

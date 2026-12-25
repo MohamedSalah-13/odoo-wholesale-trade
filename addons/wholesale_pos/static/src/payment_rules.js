@@ -18,10 +18,12 @@ const LOSS_PROBLEMS = {
     discount: "خصم يحتاج موافقة المدير: ",
 };
 
-const isCombo = (line) => line.combo_parent_id || line.combo_line_ids?.length;
 // خصم أضافه أودو بنفسه من pos_discount أو pos_loyalty، لو رُكّب أحدهما.
 const isProgramDiscount = (line) => line.isGlobalDiscountLine() || line.is_reward_line;
 const getNetPrice = (line) => line.price_unit * (1 - line.getDiscount() / 100);
+const isGoods = (line) => line.product_id.type === "consu";
+// تكلفة الكومبو هي تكلفة أصنافه، ولكل صنف سطر.
+const getCost = (line) => (line.product_id.type === "combo" ? 0 : line.product_id.standard_price);
 const isManager = (pos) => pos.accessRight.cashier?._role === "manager";
 
 patch(PosStore.prototype, {
@@ -104,30 +106,46 @@ patch(OrderPaymentValidation.prototype, {
     },
 
     // نوع الخسارة في سطر أضافه الكاشير بنفسه، أو false. القاعدة نفسها في pos_order_line.py على السيرفر.
+    // الكومبو (عدة أصناف بسعر واحد): أودو يوزّع سعره على أصنافه دون النظر إلى تكلفة كل منها،
+    // فنقارن المجموع مرة واحدة مع سطره الرئيسي.
     _getLossKind(line) {
-        // الكومبو وأزرار الخصم الجاهزة: انظر الحدود في README. وسطور أوامر البيع يفحصها السيرفر.
-        if (!line.qty || isCombo(line) || isProgramDiscount(line) || line.sale_order_origin_id) {
+        // أزرار الخصم الجاهزة: انظر الحدود في README. وسطور أوامر البيع يفحصها السيرفر.
+        if (
+            !line.qty ||
+            line.combo_parent_id ||
+            isProgramDiscount(line) ||
+            line.sale_order_origin_id
+        ) {
             return false;
         }
+        const { rounding, decimal_places } = this.pos.currency;
+        const pieces = [line, ...line.combo_line_ids];
+        // المجموع لوحدة واحدة من السطر.
+        const total = (getAmount) =>
+            pieces.reduce((sum, piece) => sum + getAmount(piece) * (piece.qty / line.qty), 0);
         const isMore = (price, limit) =>
-            price > limit && !floatIsZero(price - limit, this.pos.currency.decimal_places);
+            price > limit && !floatIsZero(price - limit, decimal_places);
         if (line.qty > 0) {
             // سعر الوحدة بعد الخصم وقبل الضريبة.
-            return isMore(line.product_id.standard_price, line.unitPrices.total_excluded) && "sold";
+            // أصناف الكومبو كل سعر منها مقرَّب وحده: نسمح بقرش لكل قطعة.
+            const price = total(
+                (piece) => piece.unitPrices.total_excluded + (piece.combo_parent_id ? rounding : 0)
+            );
+            return isMore(total(getCost), price) && "sold";
         }
         if (line.refunded_orderline_id) {
             return false; // مرتجع من إيصال قديم: بسعره يوم البيع
         }
         // الخدمة لا ترجع للمحل، فالكمية السالبة منها خصم.
-        const isGoods = line.product_id.type === "consu";
-        const limit = isGoods ? this._getReturnPrice(line) : 0;
-        return isMore(getNetPrice(line), limit) && (isGoods ? "returned" : "discount");
+        const limit = total((piece) => (isGoods(piece) ? this._getReturnPrice(piece) : 0));
+        const kind = pieces.some(isGoods) ? "returned" : "discount";
+        return isMore(total(getNetPrice), limit) && kind;
     },
 
     // أعلى سعر نقبل به قطعة راجعة: سعر العميل، أو أقل سعر بيعت به في الطلب نفسه. وقرش للتقريب.
     _getReturnPrice(line) {
         const sold = this.order.lines.filter(
-            (other) => other.qty > 0 && other.product_id.id === line.product_id.id && !isCombo(other)
+            (other) => other.qty > 0 && other.product_id.id === line.product_id.id
         );
         const prices = [getCustomerPrice(line, Math.abs(line.qty)), ...sold.map(getNetPrice)];
         return Math.min(...prices) + this.pos.currency.rounding;
@@ -157,10 +175,7 @@ patch(OrderPaymentValidation.prototype, {
             [
                 [...new Set(lines.map((line) => line.sale_order_origin_id.id))],
                 lines
-                    .filter(
-                        (line) =>
-                            line.sale_order_line_id && !isCombo(line) && !line.refunded_orderline_id
-                    )
+                    .filter((line) => line.sale_order_line_id && !line.refunded_orderline_id)
                     .map((line) => [line.sale_order_line_id.id, line.qty, line.priceExcl]),
                 this.order.uuid,
             ],
