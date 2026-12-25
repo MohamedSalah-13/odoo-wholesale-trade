@@ -112,10 +112,12 @@ class SaleOrder(models.Model):
             if self.currency_id.compare_amounts(loss, approved.get(line, 0.0)) > 0)
 
     def _get_losses(self):
-        """{السطر: كم يخسر المحل فيه}، بعد توزيع خصم الطلب على الأصناف."""
+        """{السطر: كم يخسر المحل فيه}، بعد توزيع خصم الطلب على الأصناف. الكومبو كله في سطره الرئيسي."""
         self.ensure_one()
         share = self._get_discount_share()
-        losses = {line: line._get_loss(share) for line in self._get_goods_lines()}
+        losses = {
+            line: lines._get_loss(share) if len(lines) == 1 else lines._get_combo_loss(share)
+            for line, lines in self._get_goods_lines()._group_by_combo().items()}
         if not self._get_goods_total():
             # خصم بلا بضاعة تتحمله، فالخصم نفسه هو الخسارة.
             losses.update({line: -line.price_subtotal for line in self._get_order_discount_lines()})

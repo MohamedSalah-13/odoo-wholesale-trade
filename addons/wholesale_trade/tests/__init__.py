@@ -8,4 +8,5 @@ from . import test_taxes
 from . import test_goods_taken_back
 from . import test_returned_goods
 from . import test_change_after_confirm
+from . import test_combo
 from . import test_debts

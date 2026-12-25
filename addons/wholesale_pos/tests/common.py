@@ -72,15 +72,8 @@ class WholesalePosCommon(WholesaleCommon):
         return order
 
     @classmethod
-    def _combo(cls, name, price, *choices):
-        """صنف كومبو. choices: لكل اختيار صنف واحد، أو أصناف يختار الكاشير واحدًا منها."""
-        return cls.env['product.product'].create({
-            'name': name, 'type': 'combo', 'list_price': price, 'available_in_pos': True,
-            'taxes_id': [Command.clear()],
-            'combo_ids': [Command.create({
-                'name': products[0].name,
-                'combo_item_ids': [Command.create({'product_id': product.id}) for product in products],
-            }) for products in choices]})
+    def _combo(cls, name, price, *choices, **vals):
+        return super()._combo(name, price, *choices, available_in_pos=True, **vals)
 
     def _change_payment(self, order, *payments):
         """الكاشير رجع إلى شاشة الدفع بعد التصديق وغيّر المدفوعات. payments: (طريقة الدفع، المبلغ)."""

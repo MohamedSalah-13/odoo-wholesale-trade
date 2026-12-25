@@ -92,6 +92,17 @@ class TestCheckoutScreen(WholesalePosCommon, HttpCase):
         self._order(self.wholesale, qty=10, price_unit=60)
         self.assertFalse(self._run_tour('wholesale_cashier_quotation_below_cost'))
 
+    def test_cashier_quotation_with_combo(self):
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        offer = self._combo('عرض رمضان', 104, self.product, self.sugar)
+        quotation = self._combo_order(offer, 2)
+        order = self._run_tour('wholesale_cashier_quotation_combo')
+        self.assertEqual(self._lines(order), [(offer, 2, 0), (self.product, 2, 69.33), (self.sugar, 2, 31)])
+        self.assertEqual(order.lines.sale_order_line_id, quotation.order_line)
+        self.assertFalse(order.lines.combo_parent_id)
+        self.assertEqual(quotation.state, 'sale')
+        self.assertFalse(self._notes(order))
+
     def test_cashier_deposit_over_limit(self):
         """عربون 10% على عرض سعر بـ 800: الباقي يصبح دينًا فوق الحد (500)."""
         self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
