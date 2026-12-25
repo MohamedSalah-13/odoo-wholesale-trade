@@ -35,7 +35,7 @@ class PosOrderLine(models.Model):
             cost = total(lambda piece: piece._get_unit_cost())
             return currency.compare_amounts(price, cost) < 0 and ('sold', name)
         if self.refunded_orderline_id:
-            return False                                      # مرتجع من إيصال قديم: بسعره يوم البيع
+            return False                                      # يُقارَن بإيصاله، انظر _get_lines_refunded_too_high
         goods = pieces.filtered(lambda piece: piece.product_id.type == 'consu')
         limit = total(lambda piece: piece._get_return_price() if piece in goods else 0.0)
         price = total(lambda piece: piece._get_net_price())
@@ -65,6 +65,27 @@ class PosOrderLine(models.Model):
 
     def _get_net_price(self):
         return self.price_unit * (1 - self.discount / 100)
+
+    def _get_refund_extra(self, shares):
+        """كم يأخذ العميل في هذا المرتجع فوق ما دفعه في الإيصال. سطر الخصم بالسالب، لأنه ينقص ما يأخذه.
+        shares: انظر _get_paid_shares.
+        """
+        self.ensure_one()
+        sold, paid_back = self.refunded_orderline_id, -self._get_signed_amount()
+        if sold._is_receipt_discount():
+            return paid_back
+        price = sold._get_signed_amount() / sold.qty if sold.qty else 0.0
+        return max(paid_back - -self.qty * price * shares.get(sold, 1.0), 0.0)
+
+    def _is_receipt_discount(self):
+        """سطر خصم في إيصال قديم: من أمر البيع، أو خدمة بالسالب. أما بضاعة بكمية سالبة فأخذها المحل من العميل."""
+        is_taken_back = self.product_id.type == 'consu' and self.qty < 0
+        return self._get_signed_amount() < 0 and not (
+            is_taken_back or self._is_deposit() or self._is_program_discount())
+
+    def _is_deposit(self):
+        """عربون، أو خصمه من باقي الأمر: دفعه العميل من قبل، فليس خصمًا."""
+        return self.product_id == self.order_id.config_id.down_payment_product_id
 
     def _is_program_discount(self):
         """خصم أضافه أودو بنفسه من pos_discount أو pos_loyalty، لو رُكّب أحدهما."""

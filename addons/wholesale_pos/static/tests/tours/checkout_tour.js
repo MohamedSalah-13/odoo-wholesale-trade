@@ -29,6 +29,7 @@ const OFFER = "عرض رمضان";
 const DISCOUNT = "خصم";
 const BELOW_COST = "أصناف سعرها أقل من التكلفة: ";
 const RETURN_TOO_HIGH = "أصناف راجعة بسعر أعلى من سعر بيعها للعميل: ";
+const REFUND_TOO_HIGH = "أصناف راجعة بأكثر مما دفعه العميل بعد خصم الإيصال: ";
 const DISCOUNT_NOT_ALLOWED = "خصم يحتاج موافقة المدير: ";
 const ORDER_NOT_CHECKED = "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من أسعار أمر البيع.";
 const LIMIT_NOT_CHECKED = "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من حد ائتمان العميل.";
@@ -66,6 +67,26 @@ const addVariant = (variant) => [
 const variantIs = (attributeLine, price) =>
     Order.hasLine({ productName: JUICE, attributeLine, quantity: "1", price });
 const addLot = (product, lot) => [add(product), Lots.enterLotNumber(lot, "lot"), Dialog.isNot()];
+// شاشة المرتجع. lines: [الصنف، الكمية الراجعة].
+const refund = (total, ...lines) => [
+    ProductScreen.clickRefund(),
+    TicketScreen.selectOrderByPrice(total),
+    lines.map(([product, quantity]) => [
+        {
+            // الشاشة تختار أحد السطور بنفسها، والضغط على سطر مختار يزيد الكمية الراجعة.
+            content: "اختيار " + product,
+            trigger: `.ticket-screen .orderline:contains("${product}")`,
+            run: ({ anchor }) => anchor.classList.contains("selected") || anchor.click(),
+        },
+        { trigger: `.ticket-screen .orderline.selected:contains("${product}")` },
+        press(...quantity),
+        TicketScreen.toRefundTextContains(quantity, product),
+    ]),
+    TicketScreen.confirmRefund(),
+    PaymentScreen.isShown(),
+    PaymentScreen.clickPaymentMethod("Cash"),
+    PaymentScreen.clickValidate(),
+];
 // العرض: زيتان، ومعهما صنف يختاره العميل.
 const addOffer = (choice) => [
     add(OFFER),
@@ -321,6 +342,43 @@ addTour(
     lineIs(OIL, "-1", "100.00"),
     Order.hasTotal("-100.00"),
     pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_cashier_refund_discounted_receipt",
+    refund("850.00", [OIL, "10"]),
+    isRefused(REFUND_TOO_HIGH + OIL),
+    // أودو لا يسمح بتعديل طلب المرتجع، فيحذفه الكاشير ويبدأ من جديد.
+    PaymentScreen.clickBackToProductScreen(),
+    Chrome.clickOrders(),
+    TicketScreen.deleteOrder("-1,000.00"),
+    Dialog.confirm(),
+    Dialog.isNot(),
+    Chrome.clickRegister(),
+    refund("850.00", [OIL, "10"], [DISCOUNT, "1"]),
+    isSold()
+);
+
+addTour(
+    "wholesale_cashier_refund_in_parts",
+    refund("850.00", [SUGAR, "1"]),
+    isSold(),
+    FeedbackScreen.clickNextOrder(),
+    refund("850.00", [OIL, "3"], [DISCOUNT, "0.3"]),
+    isSold(),
+    FeedbackScreen.clickNextOrder(),
+    refund("850.00", [OIL, "2"], [DISCOUNT, "0.7"]),
+    isSold(),
+    FeedbackScreen.clickNextOrder(),
+    refund("850.00", [OIL, "5"]),
+    isSold()
+);
+
+addTour(
+    "wholesale_manager_refund_discounted_receipt",
+    refund("108.00", [OFFER, "1"]),
+    managerAnswers("متابعة البيع", ".btn-primary", REFUND_TOO_HIGH + OFFER),
     isSold()
 );
 

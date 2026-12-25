@@ -16,6 +16,7 @@ const LOSS_PROBLEMS = {
     sold: "أصناف سعرها أقل من التكلفة: ",
     returned: "أصناف راجعة بسعر أعلى من سعر بيعها للعميل: ",
     discount: "خصم يحتاج موافقة المدير: ",
+    refunded: "أصناف راجعة بأكثر مما دفعه العميل بعد خصم الإيصال: ",
 };
 
 // خصم أضافه أودو بنفسه من pos_discount أو pos_loyalty، لو رُكّب أحدهما.
@@ -24,6 +25,12 @@ const getNetPrice = (line) => line.price_unit * (1 - line.getDiscount() / 100);
 const isGoods = (line) => line.product_id.type === "consu";
 // تكلفة الكومبو هي تكلفة أصنافه، ولكل صنف سطر.
 const getCost = (line) => (line.product_id.type === "combo" ? 0 : line.product_id.standard_price);
+// قيمة سطر محفوظ أو معروض بإشارته: المرتجع والخصم بالسالب. أودو يكتب قيم طلب المرتجع موجبة.
+const withSign = (line, amount) => Math.abs(amount) * (line.qty * line.price_unit < 0 ? -1 : 1);
+const getPaid = (line) => withSign(line, line.price_subtotal_incl);
+const sum = (numbers) => numbers.reduce((total, number) => total + number, 0);
+// أمر البيع قد لا يكون محمَّلًا مع إيصال قديم، ويبقى رقمه.
+const getSaleOrderId = (line) => line.sale_order_origin_id?.id || line.raw.sale_order_origin_id;
 const isManager = (pos) => pos.accessRight.cashier?._role === "manager";
 
 patch(PosStore.prototype, {
@@ -94,7 +101,13 @@ patch(OrderPaymentValidation.prototype, {
     },
 
     _getLossProblem() {
-        const losses = this.order.lines.map((line) => [this._getLossKind(line), line]);
+        const losses = [
+            ...this.order.lines.map((line) => [this._getLossKind(line), line]),
+            ...this._getLinesRefundedTooHigh().map((line) => [
+                "refunded",
+                line.combo_parent_id || line,
+            ]),
+        ];
         return Object.entries(LOSS_PROBLEMS)
             .map(([kind, text]) => {
                 const lines = losses.filter(([lineKind]) => lineKind === kind);
@@ -134,12 +147,90 @@ patch(OrderPaymentValidation.prototype, {
             return isMore(total(getCost), price) && "sold";
         }
         if (line.refunded_orderline_id) {
-            return false; // مرتجع من إيصال قديم: بسعره يوم البيع
+            return false; // يُقارَن بإيصاله، انظر _getLinesRefundedTooHigh
         }
         // الخدمة لا ترجع للمحل، فالكمية السالبة منها خصم.
         const limit = total((piece) => (isGoods(piece) ? this._getReturnPrice(piece) : 0));
         const kind = pieces.some(isGoods) ? "returned" : "discount";
         return isMore(total(getNetPrice), limit) && kind;
+    },
+
+    // السطور التي يأخذ العميل فيها أكثر مما دفعه في إيصاله القديم، بعد خصم الإيصال.
+    // شاشة المرتجع تُرجع ما اختاره الكاشير فقط، فقد يُرجع الصنف وينسى سطر الخصم.
+    // القاعدة نفسها في pos_order.py على السيرفر. وأودو يحمّل مع الإيصال كل ما رجع منه من قبل.
+    _getLinesRefundedTooHigh() {
+        const { rounding, decimal_places } = this.pos.currency;
+        const refundLines = this.order.lines.filter((line) => line.refunded_orderline_id);
+        const receipts = new Set(refundLines.map((line) => line.refunded_orderline_id.order_id));
+        return [...receipts].flatMap((receipt) => {
+            const shares = this._getPaidShares(receipt);
+            const lines = refundLines.filter(
+                (line) => line.refunded_orderline_id.order_id === receipt
+            );
+            const earlier = receipt.lines
+                .flatMap((line) => line.refund_orderline_ids)
+                .filter(
+                    (line) =>
+                        line.order_id !== this.order &&
+                        !["draft", "cancel"].includes(line.order_id?.state)
+                );
+            const extras = lines.map((line) =>
+                this._getRefundExtra(line, withSign(line, line.priceIncl), shares)
+            );
+            const earlierExtras = earlier.map((line) =>
+                this._getRefundExtra(line, getPaid(line), shares)
+            );
+            // خصم رجع من قبل بلا أصنافه يُحسب للعميل. أما خسارة قديمة فوافق عليها المدير ولا تتكرر.
+            const total = sum(extras) + Math.min(sum(earlierExtras), 0);
+            // قيمة كل سطر مقرَّبة وحدها، فنسمح بقرش لكل سطر.
+            const allowed = rounding * (lines.length + earlier.length);
+            const isTooHigh = total > allowed && !floatIsZero(total - allowed, decimal_places);
+            return isTooHigh ? lines.filter((_line, index) => extras[index] > 0) : [];
+        });
+    },
+
+    // سطر الإيصال ← ما دفعه العميل من سعره بعد الخصم. مثال: خصم 20% = 0.8.
+    _getPaidShares(receipt) {
+        const sold = receipt.lines.filter((line) => !this._isDeposit(line) && getPaid(line) > 0);
+        const shares = new Map(sold.map((line) => [line, 1]));
+        for (const discount of receipt.lines.filter((line) => this._isReceiptDiscount(line))) {
+            // خصم أمر البيع لأصناف الأمر وحدها، وليس لما أضافه الكاشير معها.
+            const orderId = getSaleOrderId(discount);
+            const ofOrder = sold.filter((line) => orderId && getSaleOrderId(line) === orderId);
+            const goods = ofOrder.length ? ofOrder : sold;
+            const total = sum(goods.map(getPaid));
+            for (const line of goods) {
+                shares.set(line, shares.get(line) + getPaid(discount) / total);
+            }
+        }
+        return shares;
+    },
+
+    // كم يأخذ العميل في هذا المرتجع فوق ما دفعه في الإيصال. سطر الخصم بالسالب، لأنه ينقص ما يأخذه.
+    _getRefundExtra(line, amount, shares) {
+        const sold = line.refunded_orderline_id;
+        if (this._isReceiptDiscount(sold)) {
+            return -amount;
+        }
+        const price = sold.qty ? getPaid(sold) / sold.qty : 0;
+        const share = Math.max(shares.get(sold) ?? 1, 0);
+        return Math.max(-amount - -line.qty * price * share, 0);
+    },
+
+    // من أمر البيع، أو خدمة بالسالب. أما بضاعة بكمية سالبة فأخذها المحل من العميل.
+    _isReceiptDiscount(line) {
+        const isTakenBack = isGoods(line) && line.qty < 0;
+        return (
+            getPaid(line) < 0 &&
+            !isTakenBack &&
+            !this._isDeposit(line) &&
+            !isProgramDiscount(line)
+        );
+    },
+
+    // عربون، أو خصمه من باقي الأمر: دفعه العميل من قبل، فليس خصمًا.
+    _isDeposit(line) {
+        return line.product_id.id === this.pos.config.down_payment_product_id?.id;
     },
 
     // أعلى سعر نقبل به قطعة راجعة: سعر العميل، أو أقل سعر بيعت به في الطلب نفسه. وقرش للتقريب.

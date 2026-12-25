@@ -137,6 +137,52 @@ class TestCheckoutScreen(WholesalePosCommon, HttpCase):
         self.assertEqual(refund.payment_ids.mapped('amount'), [-100])
         self.assertFalse(self._notes(refund))
 
+    def _discounted_receipt(self):
+        """10 زيت بـ 100 وخصم 20% على أمر البيع، ومعها سكر أضافه الكاشير بـ 50: دفع العميل 850."""
+        sale_order = self._order(self.retail, qty=10)
+        self._discount(sale_order, 0.2)
+        oil, discount = sale_order.order_line
+        discount.product_id.sudo().name = 'خصم'
+        sale_order.action_confirm()
+        receipt = self._sell_lines(self.retail, self.cash, [
+            (self.product, 10, 100, oil), (discount.product_id, 1, -200, discount), (self.sugar, 1, 50, None),
+        ], sale_order)
+        self.assertEqual(receipt.amount_total, 850)
+        return receipt
+
+    def test_cashier_refund_discounted_receipt(self):
+        """رجع الزيت كله بلا سطر الخصم فيأخذ العميل 1000، ويُمنع. ثم رجع معه سطر الخصم فيأخذ 800."""
+        receipt = self._discounted_receipt()
+        refund = self._run_tour('wholesale_cashier_refund_discounted_receipt') - receipt
+        self.assertEqual(refund.lines.refunded_orderline_id, receipt.lines[:2])
+        self.assertEqual([line.qty for line in refund.lines], [-10, -1])
+        self.assertEqual(refund.amount_total, -800)
+        self.assertFalse(self._notes(refund))
+
+    def test_cashier_refund_discounted_receipt_in_parts(self):
+        """السكر بلا خصم. ثم 3 زيت مع 0.3 من الخصم، ثم 2 مع باقي الخصم كله، ثم 5 بلا خصم لأنه رجع من قبل."""
+        receipt = self._discounted_receipt()
+        refunds = (self._run_tour('wholesale_cashier_refund_in_parts') - receipt).sorted('id')
+        self.assertEqual([[(line.product_id, line.qty) for line in refund.lines] for refund in refunds], [
+            [(self.sugar, -1)],
+            [(self.product, -3), (receipt.lines[1].product_id, -0.3)],
+            [(self.product, -2), (receipt.lines[1].product_id, -0.7)],
+            [(self.product, -5)]])
+        self.assertEqual(sum(refunds.mapped('amount_total')), -850)
+        self.assertFalse(self._notes(refunds))
+
+    def test_manager_refund_discounted_receipt(self):
+        """كومبو وخصم 12 بسطر توصيل. ما رآه المدير في الشاشة هو ما سجّله السيرفر."""
+        offer = self._combo('عرض رمضان', 120, self.product, self.sugar)
+        delivery = self.env['product.product'].create({
+            'name': 'توصيل', 'type': 'service', 'available_in_pos': True, 'taxes_id': [Command.clear()]})
+        receipt = self._sell_lines(self.retail, self.cash, [
+            (offer, 1, 0, False), (self.product, 1, 80, False), (self.sugar, 1, 40, False),
+            (delivery, 1, -12, False)], combos={1: 0, 2: 0})
+        refund = self._run_tour('wholesale_manager_refund_discounted_receipt', self.pos_manager) - receipt
+        self.assertEqual(refund.amount_total, -120)
+        self.assertIn('أصناف راجعة بأكثر مما دفعه العميل بعد خصم الإيصال: عرض رمضان', self._notes(refund).body)
+
     def test_variant_price(self):
         """عصير بطعمين: السعر على الصنف كله، والتكلفة لكل طعم وحده."""
         flavour = self.env['product.attribute'].create({

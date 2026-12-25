@@ -32,16 +32,31 @@ class WholesalePosCommon(WholesaleCommon):
             lambda line: line.product_id == product and not line.is_downpayment)
         return self._sell_lines(partner, method, [(product, qty, price, order_line)], sale_order, **options)
 
-    def _sell_lines(self, partner, method, lines, sale_order=None, invoice=False, refund_of=None, combos=None):
+    def _refund_receipt(self, receipt, *lines):
+        """مرتجع نقدي بأسعار الإيصال، كما تفعل شاشة المرتجع. lines: (سطر الإيصال، الكمية الراجعة)."""
+        receipt_lines = [line for line, qty in lines]
+        return self._sell_lines(
+            receipt.partner_id, self.cash, [(line.product_id, -qty, line.price_unit, False) for line, qty in lines], refund_of=receipt,
+            refunded_lines=receipt_lines, combos={
+                index: receipt_lines.index(line.combo_parent_id)
+                for index, line in enumerate(receipt_lines) if line.combo_parent_id in receipt_lines})
+
+    def _sell_lines(self, partner, method, lines, sale_order=None, invoice=False, refund_of=None, combos=None,
+                    refunded_lines=None):
         """يرسل طلبًا للسيرفر بالشكل نفسه الذي ترسله شاشة الكاشير، ومعه ضريبة الصنف.
-        lines: (الصنف، الكمية، السعر، سطر أمر البيع). method=None: الطلب محفوظ ولم يُدفع بعد.
+        lines: (الصنف، الكمية، السعر، سطر أمر البيع). None مكان السطر: صنف أضافه الكاشير بنفسه مع أمر البيع.
+        method=None: الطلب محفوظ ولم يُدفع بعد.
         combos: {ترتيب سطر الصنف: ترتيب سطر الكومبو الذي هو جزء منه}.
+        refunded_lines: السطر الذي يرجعه كل سطر. وبدونها نبحث عنه بالصنف في refund_of.
         """
-        taxes = self.product.taxes_id
         uuid, untaxed, total = str(uuid4()), 0, 0
         sign = -1 if refund_of else 1                      # شاشة الكاشير ترسل قيم سطور المرتجع موجبة
         commands, uuids = [], [str(uuid4()) for _line in lines]
-        for line_uuid, (product, qty, price, order_line) in zip(uuids, lines):
+        for index, (product, qty, price, order_line) in enumerate(lines):
+            refunded_line = refunded_lines[index] if refunded_lines else refund_of and refund_of.lines.filtered(
+                lambda line: line.product_id == product)
+            taxed_line = order_line or refunded_line
+            taxes = taxed_line.tax_ids if taxed_line else self.product.taxes_id
             amounts = taxes.compute_all(price, quantity=qty, product=product, partner=partner)
             untaxed += amounts['total_excluded']
             total += amounts['total_included']
@@ -49,11 +64,10 @@ class WholesalePosCommon(WholesaleCommon):
                 'product_id': product.id, 'qty': qty, 'price_unit': price, 'discount': 0,
                 'price_subtotal': sign * amounts['total_excluded'],
                 'price_subtotal_incl': sign * amounts['total_included'],
-                'tax_ids': [Command.set(taxes.ids)], 'uuid': line_uuid,
-                'sale_order_origin_id': sale_order and sale_order.id,
+                'tax_ids': [Command.set(taxes.ids)], 'uuid': uuids[index],
+                'sale_order_origin_id': sale_order and order_line is not None and sale_order.id,
                 'sale_order_line_id': order_line.id if order_line else False,
-                'refunded_orderline_id': refund_of and refund_of.lines.filtered(
-                    lambda line: line.product_id == product).id}))
+                'refunded_orderline_id': refunded_line and refunded_line.id}))
         self.env['pos.order'].with_user(self.cashier).sync_from_ui([{
             'uuid': uuid, 'name': 'Order %s' % uuid, 'state': 'paid' if method else 'draft',
             'is_refund': bool(refund_of),
