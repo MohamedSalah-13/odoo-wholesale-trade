@@ -57,7 +57,7 @@ class PosOrder(models.Model):
         problems += self.lines.sale_order_origin_id._get_pos_loss_problems([
             (line.sale_order_line_id.id, line.qty, line._get_signed_amount('price_subtotal'))
             for line in self.lines
-            if line.sale_order_line_id and not line._is_combo() and not line.refunded_orderline_id])
+            if line.sale_order_line_id and not line.refunded_orderline_id])
 
         on_account = sum(self.payment_ids.filtered(
             lambda payment: payment.payment_method_id.type == 'pay_later').mapped('amount'))

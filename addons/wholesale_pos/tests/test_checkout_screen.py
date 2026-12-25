@@ -36,7 +36,7 @@ class TestCheckoutScreen(WholesalePosCommon, HttpCase):
         return self.config.current_session_id.order_ids.filtered(lambda order: order.state != 'draft')
 
     def _lines(self, order):
-        return [(line.product_id, line.qty, line.price_unit) for line in order.lines]
+        return [(line.product_id, line.qty, round(line.price_unit, 2)) for line in order.lines]
 
     def test_customer_price(self):
         order = self._run_tour('wholesale_customer_price')
@@ -138,6 +138,32 @@ class TestCheckoutScreen(WholesalePosCommon, HttpCase):
             'جبنة رومي', to_weight=True, uom_id=self.env.ref('uom.product_uom_kgm').id, available_in_pos=True)
         order = self._run_tour('wholesale_weight_price')
         self.assertEqual(self._lines(order), [(cheese, 1.5, 90)])
+
+    def _offer(self):
+        """كومبو بـ 216: زيتان، ومعهما سكر أو جبنة. تكلفته مع السكر 164.16، ومع الجبنة 290."""
+        self.sugar.standard_price = 24.16
+        cheese = self._product('جبنة رومي', list_price=200, standard_price=150, available_in_pos=True)
+        offer = self._combo('عرض رمضان', 216, self.product, self.sugar | cheese)
+        offer.combo_ids[0].write({'qty_free': 2, 'qty_max': 2})
+        offer.standard_price = 500                  # تكلفة قديمة من قبل أن يصبح كومبو: لا تُحسب
+        return offer
+
+    def test_cashier_combo(self):
+        offer = self._offer()
+        sold, returned = self._run_tour('wholesale_cashier_combo').sorted('id')
+        self.assertEqual(self._lines(sold), [(offer, 2, 0), (self.product, 4, 86.4), (self.sugar, 2, 43.2)])
+        self.assertEqual(sold.lines[0].combo_line_ids, sold.lines[1:])
+        self.assertEqual(sold.amount_total, 328.32)
+        self.assertEqual(self._lines(returned), [(self.product, -2, 80), (self.sugar, -1, 40)])
+        self.assertFalse(self._notes(sold) + self._notes(returned))
+
+    def test_manager_combo(self):
+        """ما رآه المدير في الشاشة هو ما سجّله السيرفر."""
+        self._offer()
+        order = self._run_tour('wholesale_manager_combo', self.pos_manager)
+        self.assertEqual(order.amount_total, 172.8)                    # 2 × 194.4 - 216
+        for problem in ('أقل من التكلفة: عرض رمضان', 'سعر بيعها للعميل: عرض رمضان'):
+            self.assertIn(problem, self._notes(order).body)
 
     def test_cashier_offline(self):
         """بدون اتصال بالسيرفر: النقدي يتم، والآجل وتحصيل أمر البيع يُمنعان."""
