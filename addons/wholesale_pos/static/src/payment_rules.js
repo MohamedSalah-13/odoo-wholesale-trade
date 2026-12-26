@@ -297,6 +297,10 @@ patch(OrderPaymentValidation.prototype, {
                     .filter((line) => line.sale_order_line_id && !line.refunded_orderline_id)
                     .map((line) => [line.sale_order_line_id.id, line.qty, line.priceExcl]),
                 this.order.uuid,
+                // ما باعه الكاشير بيده بجانب الأمر: الراجع في الأمر لا يرجع بأعلى منه.
+                this.order.lines
+                    .filter((line) => line.qty > 0 && !line.sale_order_origin_id)
+                    .map((line) => [line.product_id.id, line.qty, line.priceExcl]),
             ],
             "لا يوجد اتصال بالسيرفر، فلا يمكن التأكد من أسعار أمر البيع."
         );

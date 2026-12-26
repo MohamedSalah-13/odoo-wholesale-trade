@@ -140,10 +140,14 @@ class WholesalePosCommon(WholesaleCommon):
         return partner.with_user(self.cashier).get_pos_credit_problem(
             amount, self.config.id, settled, pos_order and pos_order.uuid)
 
-    def _below_cost(self, order, *pos_lines, pos_order=None):
-        """ما تسأله الشاشة عن أسعار أمر بيع. pos_lines: (رقم سطر الأمر، الكمية، القيمة قبل الضريبة)."""
+    def _below_cost(self, order, *pos_lines, pos_order=None, by_hand=()):
+        """ما تسأله الشاشة عن أسعار أمر بيع. pos_lines: (رقم سطر الأمر، الكمية، القيمة قبل الضريبة).
+        by_hand: ما باعه الكاشير بيده بجانب الأمر (الصنف، الكمية، القيمة قبل الضريبة).
+        """
         self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
-        return order.with_user(self.cashier).get_pos_below_cost_problem(pos_lines, pos_order and pos_order.uuid)
+        sold_by_hand = [[(product.id, *values) for product, *values in by_hand]] if by_hand else []
+        return order.with_user(self.cashier).get_pos_below_cost_problem(
+            pos_lines, pos_order and pos_order.uuid, *sold_by_hand)
 
     def _notes(self, order):
         return order.message_ids.filtered(lambda message: 'تم البيع من الكاشير رغم' in (message.body or ''))

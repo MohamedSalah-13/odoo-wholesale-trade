@@ -360,6 +360,39 @@ addTour(
 );
 
 addTour(
+    "wholesale_cashier_sale_beside_a_return_order",
+    // السعر المكتوب بيده يبقي السطر مستقلًا عن سطر الأمر.
+    add(OIL),
+    press("1", "0", "0"),
+    typePrice("70"),
+    PosSale.settleNthOrder(1),
+    lineIs(OIL, "100", "7,000.00"),
+    lineIs(OIL, "-90", "-7,200.00"),
+    Order.hasTotal("-200.00"),
+    pay("Cash"),
+    isRefused(RETURN_TOO_HIGH + OIL),
+    // السعر العادي لعميل الجملة.
+    backToLine(OIL, "100"),
+    typePrice("80"),
+    lineIs(OIL, "100", "8,000.00"),
+    Order.hasTotal("800.00"),
+    pay("Cash"),
+    isSold()
+);
+
+addTour(
+    "wholesale_manager_combo_beside_a_return_order",
+    addOffer(SUGAR),
+    lineIs(OFFER, "1", "216.00"),
+    PosSale.settleNthOrder(1),
+    lineIs(OIL, "-3", "-300.00"),
+    Order.hasTotal("-84.00"),
+    pay("Cash"),
+    managerAnswers("متابعة البيع", ".btn-primary", RETURN_TOO_HIGH + OIL),
+    isSold()
+);
+
+addTour(
     "wholesale_cashier_deposit_over_limit",
     PosSale.downPaymentFirstOrder("+10"),
     pay("Cash"),
