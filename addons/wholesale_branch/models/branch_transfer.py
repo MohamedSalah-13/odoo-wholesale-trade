@@ -329,30 +329,49 @@ class BranchTransfer(models.Model):
     def _validate_picking(self, quantities):
         picking = self._get_open_picking()
         for move in picking.move_ids:
-            move.quantity = quantities.get(move.branch_transfer_line_id, 0.0)
+            line = move.branch_transfer_line_id
+            # DOWN: وحدة الإذن قد تختلف، فلا يزيد التقريب عما كُتب هنا.
+            move.quantity = line.uom_id._compute_quantity(
+                quantities.get(line, 0.0), move.uom_id, rounding_method='DOWN')
             move.picked = True
         return picking.button_validate()
 
     def _before_goods_move(self, picking):
         """قبل تصديق الإذن، من هنا أو من شاشة المخزن."""
         self.ensure_one()
-        extra = picking.move_ids.filtered(lambda move: move.quantity and not move.branch_transfer_line_id)
+        moves = picking.move_ids.filtered('quantity')
+        extra = moves.filtered(lambda move: not move.branch_transfer_line_id)
         if extra:
             raise UserError('أصناف ليست في التحويل %s: %s. احذفها من الإذن، واكتب لها تحويلًا آخر.' % (
                 self.name, '، '.join(extra.product_id.mapped('display_name'))))
+        self._check_places(picking, moves)
         if self.state == 'approved':
             stock = self.warehouse_id.lot_stock_id
             self._check_enough(
                 'إرسال التحويل', 'الموجود في %s' % self.warehouse_id.name,
-                {move.branch_transfer_line_id: move.quantity for move in picking.move_ids if move.quantity},
+                {line: line._sum_moves(moves) for line in moves.branch_transfer_line_id},
                 lambda product: product.with_context(location=stock.id).qty_available)
+
+    def _check_places(self, picking, moves):
+        """أمين المخزن يختار رفًا داخل مخزنه، ولا يختار مخزنًا آخر: التحويل لن يعرف أين ذهبت البضاعة."""
+        transit = self._get_transit_location()
+        if self.state == 'approved':
+            warehouse, source, dest = self.warehouse_id, self.warehouse_id.view_location_id, transit
+        else:
+            warehouse, source, dest = self.dest_warehouse_id, transit, self.dest_warehouse_id.view_location_id
+        for record in (*moves, *moves.move_line_ids.filtered('quantity')):
+            if not record.location_id._child_of(source) or not record.location_dest_id._child_of(dest):
+                raise UserError(
+                    'تغيّر المكان في الإذن %s: من %s إلى %s. اختر مكانًا داخل %s، واترك مكان الطريق (%s) كما كان.' % (
+                        picking.name, record.location_id.display_name, record.location_dest_id.display_name,
+                        warehouse.name, transit.display_name))
 
     def _after_goods_move(self, picking):
         """التحويل يتبع البضاعة: سواء ضغط المستخدم الزر هنا، أو صدّق الإذن من شاشة المخزن."""
         self.ensure_one()
         if self.state == 'approved':
             for line in self.line_ids:
-                line.sent_qty = line.received_qty = sum(line._get_sent_move().mapped('quantity'))
+                line.sent_qty = line.received_qty = line._sum_moves(line._get_sent_move())
             self._create_picking(self.dest_warehouse_id.in_type_id, 'sent_qty')
             self.state = 'sent'
         elif self.state == 'sent':
@@ -462,17 +481,24 @@ class BranchTransferLine(models.Model):
     def _describe(self, qty):
         return '%s (%.12g %s)' % (self.product_id.display_name, qty, self.uom_id.name)
 
-    def _get_done_moves(self, location_field, location):
+    def _get_moves_into(self, location):
+        """ما تم من حركات هذا السطر إلى هذا المكان أو رف داخله."""
         return self.env['stock.move'].search([
-            ('branch_transfer_line_id', '=', self.id), ('state', '=', 'done'), (location_field, '=', location.id)])
+            ('branch_transfer_line_id', '=', self.id), ('state', '=', 'done'),
+            ('location_dest_id', 'child_of', location.id)])
 
     def _get_sent_move(self):
-        return self._get_done_moves('location_dest_id', self.company_id.internal_transit_location_id)
+        return self._get_moves_into(self.company_id.internal_transit_location_id)
 
     def _get_received_qty(self):
         """ما دخل مخزن الفرع المستلم، ولو على دفعتين."""
-        stock = self.transfer_id.dest_warehouse_id.lot_stock_id
-        return sum(self._get_done_moves('location_dest_id', stock).mapped('quantity'))
+        return self._sum_moves(self._get_moves_into(self.transfer_id.dest_warehouse_id.view_location_id))
+
+    def _sum_moves(self, moves):
+        """كمية هذا السطر في الحركات، بوحدة التحويل. في الإذن قد تُكتب بالكرتونة."""
+        moves = moves.filtered(lambda move: move.branch_transfer_line_id == self)
+        return self.uom_id.round(sum(
+            move.uom_id._compute_quantity(move.quantity, self.uom_id, round=False) for move in moves))
 
     def _take_out_of_transit(self, qty, location):
         """ما لم يصل لا يبقى معلقًا في الطريق."""

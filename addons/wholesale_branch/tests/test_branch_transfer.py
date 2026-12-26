@@ -444,6 +444,23 @@ class TestBranchTransfer(BranchCommon):
         with self.assertRaisesRegex(AccessError, 'يتبع فرع: القاهرة'):
             self._draft(1, user=self.giza_keeper)
 
+    def test_companies_are_separate(self):
+        """مدير بلا فرع يرى كل الفروع، لكن في شركته فقط. والأصناف مثل التحويل نفسه."""
+        other = self.env['res.company'].create({'name': 'شركة أخرى'})
+        stores = self.env['stock.warehouse'].create([
+            {'name': name, 'code': name, 'company_id': other.id} for name in ('ALEX', 'TANTA')])
+        for store in stores:
+            self.env['wholesale.branch'].create(
+                {'name': store.name, 'company_id': other.id, 'warehouse_ids': [Command.link(store.id)]})
+        transfer = self.env['wholesale.branch.transfer'].sudo().with_company(other).create({
+            'warehouse_id': stores[0].id, 'dest_warehouse_id': stores[1].id,
+            'line_ids': [Command.create({'product_id': self.product.id, 'qty': 1})]})
+        self.assertEqual(transfer.company_id, other)
+        for records in (transfer, transfer.line_ids):
+            records = self.env[records._name].with_user(self.manager).browse(records.ids)
+            self.assertFalse(records.search([('id', 'in', records.ids)]))
+            self.assertFalse(records.has_access('read'))
+
     def test_two_branches(self):
         for source, dest, message in [
                 (self.mansoura_store, self.mansoura_shop, 'في فرع واحد'),
@@ -529,6 +546,69 @@ class TestBranchTransfer(BranchCommon):
         cairo.line_ids.reason = 'خطأ في العد'
         cairo.action_settle()
         self._assert_goods(6, 0, 4)
+
+    def test_receive_on_a_shelf(self):
+        """أمين المخزن يختار رفًا داخل مخزنه. البضاعة وصلت، فليست فرقًا ولا خسارة."""
+        transfer = self._sent(6)
+        shelf = self.env['stock.location'].create(
+            {'name': 'رف 1', 'location_id': self.mansoura_shop.lot_stock_id.id})
+        self._picking(transfer, self.mansoura_shop).with_user(self.mansoura_keeper).location_dest_id = shelf
+        self._receive(transfer, 4)
+        self.assertEqual((transfer.state, transfer.line_ids.difference_qty), ('difference', 2))
+        transfer.with_user(self.mansoura_keeper).action_receive_rest()
+        transfer.with_user(self.mansoura_keeper).action_receive()
+        self.assertEqual((transfer.state, transfer.line_ids.received_qty), ('done', 6))
+        self.assertEqual(self._on_hand(shelf), 4)
+        self._assert_goods(4, 0, 2)
+
+    def test_goods_stay_between_the_two_warehouses(self):
+        """لو تغيّر المكان في الإذن أو في سطر منه، تصل البضاعة إلى مخزن لا يعرفه التحويل."""
+        transfer = self._approved(6)
+        elsewhere = self.giza_store.lot_stock_id
+        picking = self._picking(transfer, self.cairo_store).with_user(self.cairo_keeper)
+        for change in (picking, picking.move_line_ids):
+            change.location_dest_id = elsewhere
+            with self.assertRaisesRegex(UserError, 'داخل %s' % self.cairo_store.name):
+                picking.button_validate()
+            picking.location_dest_id = picking.move_line_ids.location_dest_id = self.transit
+        picking.button_validate()
+        receipt = self._picking(transfer, self.mansoura_shop).with_user(self.mansoura_keeper)
+        receipt.location_dest_id = elsewhere
+        with self.assertRaisesRegex(UserError, 'داخل محل المنصورة'):
+            transfer.with_user(self.mansoura_keeper).action_receive()
+        self.assertEqual(transfer.state, 'sent')
+        self._assert_goods(4, 6, 0)
+
+    def test_another_unit_on_the_picking(self):
+        """الإذن بالعلبة والتحويل بالقطعة: علبتان خرجتا هما 10 قطع في التحويل."""
+        box = self.env['uom.uom'].create(
+            {'name': 'علبة 5', 'relative_factor': 5, 'relative_uom_id': self.unit.id})
+        self.product.uom_ids = box
+        transfer = self._approved(10)
+
+        def in_boxes(warehouse, qty):
+            picking = self._picking(transfer, warehouse).filtered(lambda picking: picking.state != 'done')
+            picking.move_ids.write({'uom_id': box.id, 'product_uom_qty': qty})
+            picking.move_ids.quantity = qty
+            return picking
+
+        picking = in_boxes(self.cairo_store, 2).with_user(self.cairo_keeper)
+        # عميل أخذ قطعة من المخزن: لا تكفي علبتان.
+        self._stock(self.cairo_store, -1)
+        with self.assertRaisesRegex(UserError, 'المطلوب 10 .*والمتاح 9'):
+            picking.button_validate()
+        self._stock(self.cairo_store, 1)
+        picking.button_validate()
+        self.assertEqual((transfer.state, transfer.line_ids.sent_qty), ('sent', 10))
+        in_boxes(self.mansoura_shop, 1).with_user(self.mansoura_keeper).button_validate()
+        self.assertEqual((transfer.state, transfer.line_ids.received_qty), ('difference', 5))
+        self._assert_goods(0, 5, 5)
+        # ومن شاشة التحويل: يكتب بالقطعة، ويتحرك الإذن بالعلبة.
+        transfer.with_user(self.mansoura_keeper).action_receive_rest()
+        in_boxes(self.mansoura_shop, 1)
+        transfer.with_user(self.mansoura_keeper).action_receive()
+        self.assertEqual((transfer.state, transfer.line_ids.received_qty), ('done', 10))
+        self._assert_goods(0, 0, 10)
 
     def test_warehouse_screen_does_not_break_the_transfer(self):
         transfer = self._approved(6)

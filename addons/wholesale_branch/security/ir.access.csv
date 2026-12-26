@@ -17,4 +17,5 @@ access_branch_transfer_line_stock,branch.transfer.line.stock,wholesale.branch.tr
 access_branch_transfer_line_sale,branch.transfer.line.sale,wholesale.branch.transfer.line,sales_team.group_sale_salesman,crud,
 branch_transfer_company_rule,Branch transfer multi-company,wholesale.branch.transfer,,crud,"[('company_id', 'in', company_ids)]"
 branch_transfer_rule,Transfers between the user's branches and others,wholesale.branch.transfer,,crud,user._get_between_branch_domain()
+branch_transfer_line_company_rule,Branch transfer lines multi-company,wholesale.branch.transfer.line,,crud,"[('transfer_id.company_id', 'in', company_ids)]"
 branch_transfer_line_rule,Lines of transfers between branches,wholesale.branch.transfer.line,,crud,user._get_between_branch_domain('transfer_id.')
