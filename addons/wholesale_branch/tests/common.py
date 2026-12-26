@@ -27,9 +27,14 @@ class BranchCommon(WholesaleCommon):
              'user_ids': [Command.link(cls.salesman.id)]},
         ])
 
+    def _stock(self, warehouse, qty, product=None):
+        self.env['stock.quant']._update_available_quantity(product or self.product, warehouse.lot_stock_id, qty)
+
     def _order_from(self, warehouse, qty=1):
-        """أمر بيع لعميل الجملة تخرج بضاعته من هذا المخزن."""
-        order = self._order(self.wholesale, qty=qty)
+        """أمر بيع لعميل الجملة تخرج بضاعته من هذا المخزن، وبضاعته موجودة فيه."""
+        self._stock(warehouse, qty)
+        # البائع له فروع، فلا يبيع من مخزن بلا فرع.
+        order = self._order(self.wholesale, qty=qty, user=self.salesman if warehouse.branch_id else self.manager)
         order.warehouse_id = warehouse
         return order
 

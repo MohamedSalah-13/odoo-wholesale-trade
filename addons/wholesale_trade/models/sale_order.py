@@ -48,13 +48,20 @@ class SaleOrder(models.Model):
         """فحص التأكيد: لا خسارة، ولا دين فوق حد الائتمان."""
         if self._skip_wholesale_rules():
             return
+        for order, problems in self._get_confirm_problems().items():
+            order._refuse_or_log('تأكيد', problems)
+
+    def _get_confirm_problems(self):
+        """{الطلب: نصوص مشاكله}. موديول الفروع يضيف إليها ما لا يوجد في مخازن الفرع."""
+        problems = {}
         # عند تأكيد عدة طلبات معًا لنفس العميل نجمعها، حتى لا يمر كل طلب وحده تحت الحد.
         already_checked = defaultdict(float)
         for order in self:
             customer = order.partner_invoice_id.commercial_partner_id
-            order._refuse_or_log('تأكيد', [
-                *order._get_loss_problems(), order._get_credit_limit_problem(already_checked[customer])])
+            problems[order] = [
+                *order._get_loss_problems(), order._get_credit_limit_problem(already_checked[customer])]
             already_checked[customer] += order._get_total_in_company_currency()
+        return problems
 
     @contextmanager
     def _check_changes(self):

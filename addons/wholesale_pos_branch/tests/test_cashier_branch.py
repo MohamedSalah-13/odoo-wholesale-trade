@@ -1,3 +1,4 @@
+from odoo.exceptions import UserError
 from odoo.fields import Command
 from odoo.tests import tagged
 
@@ -86,7 +87,7 @@ class TestCashierBranch(WholesalePosCommon):
         make_to_order.active = True
         order = self._order(self.wholesale, qty=2)
         order.order_line.route_ids = shop.resupply_route_ids | make_to_order
-        order.action_confirm()
+        order.with_user(self.manager).action_confirm()                    # البضاعة ليست في فرع البائع
         planned = order.picking_ids
         self.assertEqual(planned.branch_id, self.cairo | self.mansoura)
         self.env.flush_all()
@@ -97,9 +98,23 @@ class TestCashierBranch(WholesalePosCommon):
         self.assertEqual(set(planned.mapped('state')), {'cancel'})
         self.assertEqual(order.order_line.qty_delivered, 2)
 
+    def test_paid_quotation_for_goods_that_the_branch_does_not_have(self):
+        """العميل دفع عربونًا أو دفع الكل، والفلوس في الدرج، فالبيع يكتمل ولو البضاعة ليست في الفرع."""
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        self._start('real', self.cairo)
+        deposit, paid = self._order(self.wholesale, qty=2), self._order(self.wholesale, qty=2)
+        with self.assertRaisesRegex(UserError, 'لا تكفي في فرع القاهرة'):
+            deposit.action_confirm()
+        self._pos_deposit(deposit, 50)
+        self._sell_lines(self.wholesale, self.cash, [
+            (self.product, 2, 80, paid.order_line), (self.product, 3, 80, None)], paid)
+        self.assertEqual((deposit | paid).mapped('state'), ['sale', 'sale'])
+
     def test_cashier_collects_orders_of_their_branch(self):
         """الشاشة تعرض على الكاشير أوامر فرعه، فيحصّلها ويخرج التسليم من مخزنه."""
         self._start('real', self.cairo)
+        self.env['stock.quant']._update_available_quantity(
+            self.product, self.config.picking_type_id.warehouse_id.lot_stock_id, 2)
         mine, other = self._order(self.wholesale, qty=2), self._order(self.wholesale, qty=2)
         other.warehouse_id = self.other_store
         self.env.flush_all()
