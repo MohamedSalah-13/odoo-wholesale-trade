@@ -48,6 +48,12 @@ class Branch(models.Model):
         self.env.transaction.invalidate_access_cache()
         self.env.transaction.invalidate_ormcache()
 
+    def _get_free_qty(self, product):
+        """المتاح للبيع في كل مخازن الفرع: الموجود ناقص المحجوز لأوامر مؤكدة، كما يعرضه أودو في سطر الأمر."""
+        self.ensure_one()
+        # بلا مخازن: القائمة الفارغة عند أودو تعني كل مخازن الشركة.
+        return self.warehouse_ids and product.with_context(warehouse_id=self.warehouse_ids.ids).free_qty or 0.0
+
     @api.ondelete(at_uninstall=False)
     def _unlink_except_has_warehouses(self):
         # حذف الفرع يمسحه من كل أوامره وفواتيره القديمة، فلا يحدث بضغطة واحدة.

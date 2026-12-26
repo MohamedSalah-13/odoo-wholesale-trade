@@ -200,8 +200,8 @@ class TestBranchAccess(BranchCommon):
     def test_warehouse_that_the_user_chose(self):
         no_branch = self.env['stock.warehouse'].create({'name': 'مخزن بلا فرع', 'code': 'NOBR'})
         for chosen, expected in (
-                (self.mansoura_store, self.mansoura_store), (no_branch, no_branch),
-                (self.cairo_store, self.mansoura_shop)):   # اختار مخزن فرع آخر من تفضيلاته
+                (self.mansoura_store, self.mansoura_store),
+                (no_branch, self.mansoura_shop), (self.cairo_store, self.mansoura_shop)):   # ليس من مخازن فرعه
             self.mansoura_seller.property_warehouse_id = chosen
             self.assertEqual(self.mansoura_seller._get_default_warehouse_id(), expected)
 
@@ -244,6 +244,7 @@ class TestBranchAccess(BranchCommon):
 
     def test_working_day_inside_one_branch(self):
         """بائع وأمين مخزن ومحاسب، كلهم من المنصورة، من أمر البيع حتى الدفع والمرتجع."""
+        self._stock(self.mansoura_shop, 5)
         order = self._order(self.wholesale, qty=5, user=self.mansoura_seller)
         order.action_confirm()
         delivery = order.sudo().picking_ids.with_user(self.mansoura_keeper)
@@ -297,7 +298,7 @@ class TestBranchAccess(BranchCommon):
         self.env.ref('stock.route_warehouse0_mto').active = True
         order = self._order(self.wholesale, qty=2, user=self.mansoura_seller)
         order.order_line.route_ids = route | self.env.ref('stock.route_warehouse0_mto')
-        order.action_confirm()
+        order.with_user(self.manager).action_confirm()                    # البضاعة ليست في فرع البائع
         self.env.flush_all()
         self.env.invalidate_all()
         return order, order.sudo().picking_ids.filtered(lambda picking: picking.branch_id == self.cairo)

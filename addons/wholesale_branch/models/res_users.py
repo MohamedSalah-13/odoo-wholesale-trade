@@ -43,12 +43,20 @@ class ResUsers(models.Model):
         own = self._get_branch_domain()
         return own and ['|', *own, *self._get_branch_domain('sale_id.branch_id')]
 
+    def _get_sales_warehouse_domain(self):
+        """المخازن التي يبيع منها: مخازن فروعه فقط. ومن ليس لفرعه مخزن بعد، أو لا فرع له،
+        يبيع من المخازن التي لم تُربط بفرع، حتى لا يتوقف البيع أثناء إعداد الفروع.
+        """
+        if not self._is_internal() or self._sees_all_branches():
+            return []
+        branches = self.sudo().branch_ids
+        return [('branch_id', 'in', branches.ids)] if branches.warehouse_ids else [('branch_id', '=', False)]
+
     def _get_default_warehouse_id(self):
         """مخزن الأمر الجديد من فرع البائع. أودو يعطي الجميع أول مخزن في الشركة، وقد يكون لفرع آخر."""
         warehouse = super()._get_default_warehouse_id()
         branches = self.sudo().branch_ids
-        chosen_by_user = warehouse and warehouse == self.property_warehouse_id
-        if not branches or warehouse.branch_id in branches or (chosen_by_user and not warehouse.branch_id):
+        if not branches or warehouse.branch_id in branches:
             return warehouse
         return self.env['stock.warehouse'].search([
             ('company_id', '=', self.env.company.id), ('branch_id', 'in', branches.ids)], limit=1) or warehouse
