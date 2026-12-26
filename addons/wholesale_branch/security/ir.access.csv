@@ -9,3 +9,12 @@ branch_picking_rule,Transfers of the user's branches,stock.picking,,crud,user._g
 branch_move_rule,Invoices of the user's branches,account.move,,crud,user._get_branch_domain()
 branch_move_line_rule,Invoice lines of the user's branches,account.move.line,,crud,user._get_branch_domain('move_id.branch_id')
 branch_invoice_report_rule,Invoice analysis of the user's branches,account.invoice.report,,crud,user._get_branch_domain()
+access_branch_transfer_user,branch.transfer.user,wholesale.branch.transfer,base.group_user,r,
+access_branch_transfer_stock,branch.transfer.stock,wholesale.branch.transfer,stock.group_stock_user,crud,
+access_branch_transfer_sale,branch.transfer.sale,wholesale.branch.transfer,sales_team.group_sale_salesman,crud,
+access_branch_transfer_line_user,branch.transfer.line.user,wholesale.branch.transfer.line,base.group_user,r,
+access_branch_transfer_line_stock,branch.transfer.line.stock,wholesale.branch.transfer.line,stock.group_stock_user,crud,
+access_branch_transfer_line_sale,branch.transfer.line.sale,wholesale.branch.transfer.line,sales_team.group_sale_salesman,crud,
+branch_transfer_company_rule,Branch transfer multi-company,wholesale.branch.transfer,,crud,"[('company_id', 'in', company_ids)]"
+branch_transfer_rule,Transfers between the user's branches and others,wholesale.branch.transfer,,crud,user._get_between_branch_domain()
+branch_transfer_line_rule,Lines of transfers between branches,wholesale.branch.transfer.line,,crud,user._get_between_branch_domain('transfer_id.')

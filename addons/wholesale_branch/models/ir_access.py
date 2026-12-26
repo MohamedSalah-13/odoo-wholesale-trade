@@ -2,7 +2,9 @@ from odoo import models
 from odoo.exceptions import AccessError
 
 # أين الفرع في كل مستند له قاعدة في security/ir.access.csv. وفي غيرها هو branch_id.
-BRANCH_FIELDS = {'sale.order.line': 'order_id.branch_id', 'account.move.line': 'move_id.branch_id'}
+BRANCH_FIELDS = {
+    'sale.order.line': 'order_id.branch_id', 'account.move.line': 'move_id.branch_id',
+    'wholesale.branch.transfer.line': 'transfer_id.branch_id'}
 
 
 class IrAccess(models.Model):

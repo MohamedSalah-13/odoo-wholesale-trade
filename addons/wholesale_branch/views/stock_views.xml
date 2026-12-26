@@ -31,6 +31,7 @@
         <field name="arch" type="xml">
             <field name="picking_type_id" position="after">
                 <field name="branch_id" invisible="not branch_id" options="{'no_open': True}"/>
+                <field name="branch_transfer_id" invisible="not branch_transfer_id"/>
             </field>
         </field>
     </record>

@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_branch_transfer_form" model="ir.ui.view">
+        <field name="name">wholesale.branch.transfer.form</field>
+        <field name="model">wholesale.branch.transfer</field>
+        <field name="arch" type="xml">
+            <form>
+                <header>
+                    <button name="action_request" string="إرسال الطلب" type="object" class="oe_highlight"
+                            invisible="state != 'draft'"/>
+                    <!-- كل زر يظهر للفرع الذي عليه الخطوة. -->
+                    <button name="action_approve" string="موافقة" type="object" class="oe_highlight"
+                            groups="stock.group_stock_user,sales_team.group_sale_manager"
+                            invisible="state != 'requested' or not is_sender"/>
+                    <button name="action_refuse" string="رفض" type="object"
+                            groups="stock.group_stock_user,sales_team.group_sale_manager"
+                            invisible="state != 'requested' or not is_sender"/>
+                    <button name="action_send" string="إرسال البضاعة" type="object" class="oe_highlight"
+                            groups="stock.group_stock_user,sales_team.group_sale_manager"
+                            invisible="state != 'approved' or not is_sender"/>
+                    <button name="action_receive" string="استلام البضاعة" type="object" class="oe_highlight"
+                            groups="stock.group_stock_user,sales_team.group_sale_manager"
+                            invisible="state != 'sent' or not is_receiver"/>
+                    <button name="action_settle" string="تسوية الفرق" type="object" class="oe_highlight"
+                            groups="stock.group_stock_user,sales_team.group_sale_manager"
+                            invisible="state != 'difference' or not is_sender"
+                            confirm="ما رجع يدخل مخزن الفرع المرسل، وعمود الخسارة يخرج من مخزون الشركة. هل الكميات صحيحة؟"/>
+                    <button name="action_receive_rest" string="وصل الباقي" type="object"
+                            groups="stock.group_stock_user,sales_team.group_sale_manager"
+                            invisible="state != 'difference' or not is_receiver"/>
+                    <button name="action_draft" string="تعديل الطلب" type="object" invisible="state != 'requested'"/>
+                    <button name="action_cancel" string="إلغاء" type="object"
+                            invisible="not id or state not in ('draft', 'requested', 'approved') or (state == 'requested' and not is_receiver)"
+                            confirm="هل تريد إلغاء هذا التحويل؟"/>
+                    <field name="state" widget="statusbar" statusbar_visible="draft,requested,approved,sent,done"/>
+                </header>
+                <sheet>
+                    <div name="button_box" class="oe_button_box">
+                        <button name="action_view_pickings" type="object" class="oe_stat_button" icon="local_shipping"
+                                string="أذون المخزن" groups="stock.group_stock_user"
+                                invisible="state in ('draft', 'requested')"/>
+                    </div>
+                    <div class="oe_title">
+                        <h1><field name="name"/></h1>
+                    </div>
+                    <field name="is_sender" invisible="1"/>
+                    <field name="is_receiver" invisible="1"/>
+                    <field name="has_difference" invisible="1"/>
+                    <field name="company_id" invisible="1"/>
+                    <group>
+                        <group>
+                            <field name="warehouse_id" options="{'no_create': True, 'no_open': True}"
+                                   readonly="state != 'draft' and not (state == 'requested' and is_sender)"/>
+                            <field name="branch_id" options="{'no_open': True}"/>
+                        </group>
+                        <group>
+                            <field name="dest_warehouse_id" options="{'no_create': True, 'no_open': True}"
+                                   readonly="state != 'draft'"/>
+                            <field name="dest_branch_id" options="{'no_open': True}"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="refuse_reason" placeholder="يُكتب قبل الضغط على رفض"
+                               invisible="not (state == 'requested' and is_sender) and (state != 'cancel' or not refuse_reason)"
+                               readonly="state != 'requested'"/>
+                    </group>
+                    <field name="line_ids" create="state == 'draft'" delete="state == 'draft'"
+                           readonly="state in ('done', 'cancel')">
+                        <list editable="bottom">
+                            <field name="sequence" widget="handle" column_invisible="parent.state != 'draft'"/>
+                            <field name="company_id" column_invisible="True"/>
+                            <field name="allowed_uom_ids" column_invisible="True"/>
+                            <field name="product_id" options="{'no_create': True}" readonly="parent.state != 'draft'"/>
+                            <field name="qty" readonly="parent.state != 'draft'"/>
+                            <field name="uom_id" groups="uom.group_uom" options="{'no_create': True, 'no_open': True}"
+                                   readonly="parent.state != 'draft'"/>
+                            <field name="available_qty" column_invisible="parent.state not in ('draft', 'requested')"/>
+                            <field name="approved_qty"
+                                   column_invisible="parent.state in ('draft', 'cancel') or parent.has_difference"
+                                   readonly="parent.state != 'requested' or not parent.is_sender"/>
+                            <field name="sent_qty" column_invisible="parent.state in ('draft', 'requested', 'cancel')"
+                                   readonly="parent.state != 'approved' or not parent.is_sender"/>
+                            <!-- قبل الاستلام هي ما ينتظره الفرع المستلم، فلا تظهر للمرسل كأنها وصلت. -->
+                            <field name="received_qty"
+                                   column_invisible="parent.state not in ('sent', 'difference', 'done') or (parent.state == 'sent' and not parent.is_receiver)"
+                                   readonly="parent.state != 'sent' or not parent.is_receiver"/>
+                            <field name="difference_qty" column_invisible="not parent.has_difference"
+                                   decoration-danger="difference_qty"/>
+                            <field name="reason" column_invisible="not parent.has_difference"
+                                   placeholder="مثال: كرتونة مكسورة"
+                                   readonly="not difference_qty or (parent.state != 'difference' or not parent.is_sender) and (parent.state != 'sent' or not parent.is_receiver)"/>
+                            <field name="returned_qty"
+                                   column_invisible="not parent.has_difference or parent.state == 'sent'"
+                                   readonly="parent.state != 'difference' or not parent.is_sender or not difference_qty"/>
+                            <field name="lost_qty"
+                                   column_invisible="not parent.has_difference or parent.state == 'sent'"/>
+                        </list>
+                    </field>
+                    <field name="note" placeholder="ملاحظات" readonly="state != 'draft'"/>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_branch_transfer_list" model="ir.ui.view">
+        <field name="name">wholesale.branch.transfer.list</field>
+        <field name="model">wholesale.branch.transfer</field>
+        <field name="arch" type="xml">
+            <list decoration-danger="state == 'difference'" decoration-muted="state == 'cancel'">
+                <field name="name"/>
+                <field name="create_date" string="تاريخ الطلب" options="{'show_time': false}"/>
+                <field name="branch_id"/>
+                <field name="dest_branch_id"/>
+                <field name="create_uid" string="كتبه" widget="many2one_avatar_user" optional="show"/>
+                <field name="state" widget="badge" decoration-success="state == 'done'"
+                       decoration-info="state in ('requested', 'approved', 'sent')"
+                       decoration-danger="state == 'difference'"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_branch_transfer_search" model="ir.ui.view">
+        <field name="name">wholesale.branch.transfer.search</field>
+        <field name="model">wholesale.branch.transfer</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="branch_id"/>
+                <field name="dest_branch_id"/>
+                <field name="line_ids" string="الصنف" filter_domain="[('line_ids.product_id', 'ilike', self)]"/>
+                <filter name="open" string="لم تنته" domain="[('state', 'not in', ('done', 'cancel'))]"/>
+                <!-- الفاصل يجعلها "لم تنته وتنتظر فرعي"، وبدونه تصير "أو" فلا يتغير شيء. -->
+                <separator/>
+                <!-- من عليه الخطوة: المستلم يكتب الطلب ويستلم، والباقي على المرسل. -->
+                <filter name="my_turn" string="تنتظر فرعي"
+                        domain="['|',
+                                 '&amp;', ('state', 'in', ('requested', 'approved', 'difference')), ('branch_id.user_ids', 'in', uid),
+                                 '&amp;', ('state', 'in', ('draft', 'sent')), ('dest_branch_id.user_ids', 'in', uid)]"/>
+                <separator/>
+                <filter name="with_difference" string="وصل أقل مما خرج" domain="[('line_ids.difference_qty', '>', 0)]"/>
+                <filter name="with_loss" string="فيها خسارة"
+                        domain="[('state', '=', 'done'), ('line_ids.lost_qty', '>', 0)]"/>
+                <group>
+                    <filter name="by_state" string="الحالة" context="{'group_by': 'state'}"/>
+                    <filter name="by_branch" string="الفرع المرسل" context="{'group_by': 'branch_id'}"/>
+                    <filter name="by_dest_branch" string="الفرع المستلم" context="{'group_by': 'dest_branch_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_branch_transfer" model="ir.actions.act_window">
+        <field name="name">التحويل بين الفروع</field>
+        <field name="res_model">wholesale.branch.transfer</field>
+        <field name="view_mode">list,form</field>
+        <field name="context">{'search_default_open': 1}</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">اطلب بضاعة من فرع آخر</p>
+            <p>الفرع الذي عنده البضاعة يوافق ويرسل، وفرعك يستلم ويسجّل ما وصله فعلًا.</p>
+        </field>
+    </record>
+
+    <menuitem id="menu_branch_transfer_stock" action="action_branch_transfer"
+              parent="stock.menu_stock_transfers" sequence="40"/>
+    <menuitem id="menu_branch_transfer_sale" action="action_branch_transfer"
+              parent="sale.sale_order_menu" groups="sales_team.group_sale_salesman" sequence="40"/>
+</odoo>
