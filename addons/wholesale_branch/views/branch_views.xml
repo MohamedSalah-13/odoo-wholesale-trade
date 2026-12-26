@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_branch_form" model="ir.ui.view">
+        <field name="name">wholesale.branch.form</field>
+        <field name="model">wholesale.branch</field>
+        <field name="arch" type="xml">
+            <form>
+                <sheet>
+                    <widget name="web_ribbon" title="مؤرشف" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <label for="name"/>
+                        <h1><field name="name" placeholder="مثال: فرع المنصورة"/></h1>
+                    </div>
+                    <group>
+                        <field name="active" invisible="1"/>
+                        <field name="company_id" invisible="1"/>
+                        <field name="company_id" groups="base.group_multi_company"
+                               options="{'no_create': True}" readonly="id"/>
+                        <!-- المخزن الذي يتبع فرعًا آخر لا يظهر هنا: يُرفع من فرعه أولًا، فلا يُنقل بالخطأ. -->
+                        <field name="warehouse_ids" widget="many2many_tags" options="{'no_create': True}"
+                               domain="[('branch_id', '=', False), ('company_id', '=', company_id)]"/>
+                        <field name="user_ids" widget="many2many_tags" options="{'no_create': True}"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_branch_list" model="ir.ui.view">
+        <field name="name">wholesale.branch.list</field>
+        <field name="model">wholesale.branch</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="warehouse_ids" widget="many2many_tags"/>
+                <field name="user_ids" widget="many2many_tags"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_branch_search" model="ir.ui.view">
+        <field name="name">wholesale.branch.search</field>
+        <field name="model">wholesale.branch</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="warehouse_ids"/>
+                <field name="user_ids"/>
+                <filter name="archived" string="مؤرشف" domain="[('active', '=', False)]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_branch" model="ir.actions.act_window">
+        <field name="name">الفروع</field>
+        <field name="res_model">wholesale.branch</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">أضف أول فرع</p>
+            <p>لكل فرع مخازنه ومستخدموه. الفرع يظهر بعدها على أوامر البيع والتحويلات المخزنية والفواتير.</p>
+        </field>
+    </record>
+
+    <!-- مدير المبيعات يرى الفروع. إضافتها وتعديلها لمدير الإعدادات فقط. -->
+    <menuitem id="menu_branch" action="action_branch" parent="sale.menu_sale_config" sequence="25"/>
+</odoo>

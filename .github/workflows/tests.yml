@@ -29,6 +29,10 @@ jobs:
           # The checkout changes how customer debt is computed, so the base tests run again with it.
           # Its own tests open the checkout screen in Chrome, which only the "tests" service has.
           - {module: wholesale_pos, service: tests, tags: '/wholesale_trade,/wholesale_pos'}
+          # Branches put a field on orders, transfers and invoices, so the older tests run again with them:
+          # once without the checkout, and once with everything a client can install.
+          - {module: wholesale_branch, service: odoo, tags: '/wholesale_trade,/wholesale_branch'}
+          - {module: 'wholesale_pos,wholesale_branch', service: tests, tags: '/wholesale_trade,/wholesale_pos,/wholesale_branch'}
     name: ${{ matrix.module }} on Odoo 20
     steps:
       - uses: actions/checkout@v4

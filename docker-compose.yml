@@ -47,9 +47,9 @@ services:
     command:
       - odoo
       - --database=trade_test
-      - --init=wholesale_pos
+      - --init=wholesale_pos,wholesale_branch
       - --update=wholesale_trade
-      - --test-tags=/wholesale_trade,/wholesale_pos
+      - --test-tags=/wholesale_trade,/wholesale_pos,/wholesale_branch
       - --stop-after-init
 
 volumes:

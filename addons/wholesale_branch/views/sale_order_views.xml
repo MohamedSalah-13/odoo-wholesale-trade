@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_order_form_branch" model="ir.ui.view">
+        <field name="name">sale.order.form.branch</field>
+        <field name="model">sale.order</field>
+        <field name="inherit_id" ref="sale.view_order_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group[@name='order_details']/field[@name='payment_term_id']" position="before">
+                <field name="branch_id" invisible="not branch_id" options="{'no_open': True}"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- القائمة الأصلية لعروض الأسعار وأوامر البيع معًا. -->
+    <record id="view_order_list_branch" model="ir.ui.view">
+        <field name="name">sale.order.list.branch</field>
+        <field name="model">sale.order</field>
+        <field name="inherit_id" ref="sale.sale_order_tree"/>
+        <field name="arch" type="xml">
+            <field name="team_id" position="after">
+                <field name="branch_id" optional="show"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="view_order_search_branch" model="ir.ui.view">
+        <field name="name">sale.order.search.branch</field>
+        <field name="model">sale.order</field>
+        <field name="inherit_id" ref="sale.view_sales_order_filter"/>
+        <field name="arch" type="xml">
+            <field name="team_id" position="after">
+                <field name="branch_id"/>
+            </field>
+            <filter name="salesperson" position="after">
+                <filter name="branch" string="الفرع" context="{'group_by': 'branch_id'}"/>
+            </filter>
+        </field>
+    </record>
+</odoo>

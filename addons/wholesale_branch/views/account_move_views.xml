@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_move_form_branch" model="ir.ui.view">
+        <field name="name">account.move.form.branch</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_move_form"/>
+        <field name="arch" type="xml">
+            <!-- فاتورة من أمر بيع تأخذ فرعه وحدها. وفاتورة بلا أمر بيع يكتب المحاسب فرعها هنا. -->
+            <xpath expr="//group[@name='sale_info_group']/field[@name='invoice_user_id']" position="after">
+                <field name="branch_id" options="{'no_create': True}"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_invoice_list_branch" model="ir.ui.view">
+        <field name="name">account.move.list.branch</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_invoice_tree"/>
+        <field name="arch" type="xml">
+            <field name="invoice_user_id" position="after">
+                <field name="branch_id" optional="show"
+                       column_invisible="context.get('default_move_type') not in ('out_invoice', 'out_refund', 'out_receipt')"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="view_invoice_search_branch" model="ir.ui.view">
+        <field name="name">account.move.search.branch</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_account_invoice_filter"/>
+        <field name="arch" type="xml">
+            <field name="invoice_user_id" position="after">
+                <field name="branch_id"/>
+            </field>
+            <xpath expr="//group/filter[@name='status']" position="after">
+                <filter name="branch" string="الفرع" context="{'group_by': 'branch_id'}"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>
