@@ -31,8 +31,9 @@ jobs:
           - {module: wholesale_pos, service: tests, tags: '/wholesale_trade,/wholesale_pos'}
           # Branches put a field on orders, transfers and invoices, so the older tests run again with them:
           # once without the checkout, and once with everything a client can install.
+          # wholesale_pos_branch is not named: Odoo has to install it by itself next to these two.
           - {module: wholesale_branch, service: odoo, tags: '/wholesale_trade,/wholesale_branch'}
-          - {module: 'wholesale_pos,wholesale_branch', service: tests, tags: '/wholesale_trade,/wholesale_pos,/wholesale_branch'}
+          - {module: 'wholesale_pos,wholesale_branch', service: tests, tags: '/wholesale_trade,/wholesale_pos,/wholesale_branch,/wholesale_pos_branch'}
     name: ${{ matrix.module }} on Odoo 20
     steps:
       - uses: actions/checkout@v4

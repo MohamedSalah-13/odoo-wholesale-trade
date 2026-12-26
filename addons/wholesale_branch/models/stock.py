@@ -1,5 +1,5 @@
 from odoo import api, fields, models
-from odoo.exceptions import AccessError
+from odoo.exceptions import AccessError, UserError
 
 
 class StockWarehouse(models.Model):
@@ -32,3 +32,21 @@ class StockPicking(models.Model):
     # فرع المخزن الذي تتم فيه الحركة: الاستلام في مخزنه، والتسليم من مخزنه.
     branch_id = fields.Many2one(
         related='picking_type_id.warehouse_id.branch_id', store=True, index='btree_not_null')
+    # النوع الافتراضي في شاشات الاستلام والتسليم من فرع المستخدم. أودو يأخذ أول مخزن في الشركة.
+    picking_type_id = fields.Many2one(default=lambda self: self._default_picking_type_id())
+
+    def _default_picking_type_id(self):
+        code = self.env.context.get('restricted_picking_type_code')
+        branches = self.env.user.sudo().branch_ids
+        own_type = code and branches and self.env['stock.picking.type'].search([
+            ('code', '=', code), ('company_id', '=', self.env.company.id),
+            ('warehouse_id.branch_id', 'in', branches.ids)], limit=1)
+        return own_type.id if own_type else super()._default_picking_type_id()
+
+    def button_validate(self):
+        """من يرى تحويل فرع آخر لأنه يخص أمره لا يصدّقه: البضاعة عند الفرع الآخر، وهو من يعرف أنها خرجت."""
+        user = self.env.user
+        others = self.sudo().branch_id - user.sudo().branch_ids
+        if others and not self.env.su and not user._sees_all_branches():
+            raise UserError('بضاعة هذا التحويل في فرع: %s، ويصدّقه أمين مخزن الفرع.' % '، '.join(others.mapped('name')))
+        return super().button_validate()

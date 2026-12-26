@@ -23,6 +23,31 @@ class Branch(models.Model):
 
     _name_uniq = models.Constraint('unique(company_id, name)', 'يوجد فرع آخر بهذا الاسم.')
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        branches = super().create(vals_list)
+        if any(vals.get('user_ids') for vals in vals_list):
+            self._forget_who_sees_what()
+        return branches
+
+    def write(self, vals):
+        result = super().write(vals)
+        if 'user_ids' in vals:
+            self._forget_who_sees_what()
+        return result
+
+    def unlink(self):
+        result = super().unlink()
+        self._forget_who_sees_what()
+        return result
+
+    def _forget_who_sees_what(self):
+        """أودو يحفظ شرط كل مستخدم (res.users._get_branch_domain) في ذاكرة السيرفر ولا يعيد حسابه.
+        بدون هذا، من خرج من الفرع يظل يرى أوامره حتى يُعاد تشغيل البرنامج.
+        """
+        self.env.transaction.invalidate_access_cache()
+        self.env.transaction.invalidate_ormcache()
+
     @api.ondelete(at_uninstall=False)
     def _unlink_except_has_warehouses(self):
         # حذف الفرع يمسحه من كل أوامره وفواتيره القديمة، فلا يحدث بضغطة واحدة.
