@@ -145,6 +145,27 @@ class TestCheckoutScreen(WholesalePosCommon, HttpCase):
         # ما رآه المدير في الشاشة هو ما سجّله السيرفر.
         self.assertIn(RETURN_TOO_HIGH % self.product.name, self._notes(order).body)
 
+    def test_cashier_sale_beside_a_return_order(self):
+        """أمر فيه 90 زيت راجعة بـ 80، وباع الكاشير بيده 100 بـ 70: يخرج العميل بـ 10 قطع ومعها 200. ثم بـ 80."""
+        self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        sale_order = self._order(self.wholesale, qty=-90)
+        sale_order.action_confirm()
+        order = self._run_tour('wholesale_cashier_sale_beside_a_return_order')
+        self.assertEqual(self._lines(order), [(self.product, 100, 80), (self.product, -90, 80)])
+        self.assertFalse(order.lines[0].sale_order_origin_id)
+        self.assertEqual(order.lines[1].sale_order_line_id, sale_order.order_line)
+        self.assertFalse(self._notes(order))
+
+    def test_manager_combo_beside_a_return_order(self):
+        """أمر فيه 3 زيت راجعة بـ 100، وباع المدير بيده كومبو فيه زيت بـ 86.4: يخرج العميل بالكومبو ومعه 84 جنيهًا."""
+        self.pos_manager.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
+        self._offer()
+        self._order(self.retail, qty=-3).action_confirm()
+        order = self._run_tour('wholesale_manager_combo_beside_a_return_order', self.pos_manager)
+        self.assertEqual(order.amount_total, -84)
+        # ما رآه المدير في الشاشة هو ما سجّله السيرفر.
+        self.assertIn(RETURN_TOO_HIGH % self.product.name, self._notes(order).body)
+
     def test_cashier_deposit_over_limit(self):
         """عربون 10% على عرض سعر بـ 800: الباقي يصبح دينًا فوق الحد (500)."""
         self.cashier.group_ids += self.env.ref('sales_team.group_sale_salesman_all_leads')
