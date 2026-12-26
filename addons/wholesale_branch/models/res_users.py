@@ -43,6 +43,13 @@ class ResUsers(models.Model):
         own = self._get_branch_domain()
         return own and ['|', *own, *self._get_branch_domain('sale_id.branch_id')]
 
+    def _get_between_branch_domain(self, prefix=''):
+        """التحويل بين فرعين يراه كل منهما."""
+        if self._sees_all_branches():
+            return []
+        branches = self.sudo().branch_ids.ids
+        return ['|', (prefix + 'branch_id', 'in', branches), (prefix + 'dest_branch_id', 'in', branches)]
+
     def _get_sales_warehouse_domain(self):
         """المخازن التي يبيع منها: مخازن فروعه فقط. ومن ليس لفرعه مخزن بعد، أو لا فرع له،
         يبيع من المخازن التي لم تُربط بفرع، حتى لا يتوقف البيع أثناء إعداد الفروع.
