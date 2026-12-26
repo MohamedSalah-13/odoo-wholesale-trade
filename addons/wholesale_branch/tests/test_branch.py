@@ -2,41 +2,14 @@ from psycopg2 import IntegrityError
 
 from odoo.exceptions import AccessError, UserError
 from odoo.fields import Command
-from odoo.tests import Form, new_test_user, tagged
+from odoo.tests import Form, tagged
 from odoo.tools import mute_logger
 
-from odoo.addons.wholesale_trade.tests.common import WholesaleCommon
+from .common import BranchCommon
 
 
 @tagged('post_install', '-at_install')
-class TestBranch(WholesaleCommon):
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.admin = new_test_user(
-            cls.env, login='branch_admin', groups='base.group_system,stock.group_stock_manager')
-        cls.storekeeper = new_test_user(
-            cls.env, login='branch_storekeeper', groups='stock.group_stock_manager')
-        # القاهرة لها مخزن الشركة الأول، وهو ما يأخذه أمر البائع وحده.
-        # والمنصورة لها مخزنان: المحل، ومخزن خلفه.
-        cls.cairo_store = cls.salesman._get_default_warehouse_id()
-        cls.mansoura_shop, cls.mansoura_store = cls.env['stock.warehouse'].create([
-            {'name': 'محل المنصورة', 'code': 'MNSH'}, {'name': 'مخزن المنصورة', 'code': 'MNST'}])
-        cls.cairo, cls.mansoura = cls.env['wholesale.branch'].create([
-            {'name': 'القاهرة', 'warehouse_ids': [Command.link(cls.cairo_store.id)]},
-            {'name': 'المنصورة', 'warehouse_ids': [
-                Command.link(cls.mansoura_shop.id), Command.link(cls.mansoura_store.id)]},
-        ])
-
-    def _order_from(self, warehouse, qty=1):
-        """أمر بيع لعميل الجملة تخرج بضاعته من هذا المخزن."""
-        order = self._order(self.wholesale, qty=qty)
-        order.warehouse_id = warehouse
-        return order
-
-    def _credit_note(self, invoice):
-        return invoice._reverse_moves([{'invoice_date': invoice.invoice_date}])
+class TestBranch(BranchCommon):
 
     # --- الفرع على المستندات
 

@@ -2,3 +2,10 @@ id,name,model_id,group_id/id,operation,domain
 access_branch_user,branch.user,wholesale.branch,base.group_user,r,
 access_branch_system,branch.system,wholesale.branch,base.group_system,crud,
 branch_company_rule,Branch multi-company,wholesale.branch,,crud,"[('company_id', 'in', company_ids)]"
+branch_sale_order_rule,Orders of the user's branches,sale.order,,crud,user._get_branch_domain()
+branch_sale_order_line_rule,Order lines of the user's branches,sale.order.line,,crud,user._get_branch_domain('order_id.branch_id')
+branch_sale_report_rule,Sales analysis of the user's branches,sale.report,,crud,user._get_branch_domain()
+branch_picking_rule,Transfers of the user's branches,stock.picking,,crud,user._get_transfer_branch_domain()
+branch_move_rule,Invoices of the user's branches,account.move,,crud,user._get_branch_domain()
+branch_move_line_rule,Invoice lines of the user's branches,account.move.line,,crud,user._get_branch_domain('move_id.branch_id')
+branch_invoice_report_rule,Invoice analysis of the user's branches,account.invoice.report,,crud,user._get_branch_domain()
