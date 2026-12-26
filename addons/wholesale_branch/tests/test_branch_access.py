@@ -133,6 +133,7 @@ class TestBranchAccess(BranchCommon):
         self.admin.group_ids = [Command.link(self.env.ref('sales_team.group_sale_salesman_all_leads').id)]
         self.mansoura.user_ids = [Command.link(self.admin.id)]
         self.assertEqual(self._orders_of(self.admin), both)
+        self.assertEqual(self.admin._get_default_warehouse_id(), self.mansoura_shop)      # وأوامره تبدأ في فرعه
 
     def test_employee_without_branch_sees_no_branch(self):
         self._sold(self.cairo_store)

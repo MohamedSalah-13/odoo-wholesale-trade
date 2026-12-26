@@ -44,11 +44,11 @@ class SaleOrder(models.Model):
         """
         super()._compute_warehouse_id()
         user = self.env.user
-        branches = user.sudo().branch_ids
-        if not branches or user._sees_all_branches():
+        domain = user._get_sales_warehouse_domain()
+        if not domain:
             return
         for order in self:
-            if order.state in ('draft', 'sent') and order.warehouse_id.branch_id not in branches:
+            if order.state in ('draft', 'sent') and not order.warehouse_id.sudo().filtered_domain(domain):
                 order.warehouse_id = user.with_company(order.company_id.id)._get_default_warehouse_id()
 
     def _prepare_invoice(self):
@@ -106,8 +106,7 @@ class SaleOrder(models.Model):
         taken = defaultdict(float) if taken is None else taken
         missing = []
         for product, qty in goods.items():
-            in_branch = max(
-                branch._get_free_qty(product) + order._get_held_qty(product) - taken[branch, product], 0.0)
+            in_branch = max(branch._get_free_qty(product, order) - taken[branch, product], 0.0)
             taken[branch, product] += qty
             if product.uom_id.compare(qty, in_branch) > 0:
                 missing.append((product, qty, in_branch))
@@ -120,18 +119,11 @@ class SaleOrder(models.Model):
 
     @api.model
     def _describe_missing(self, product, needed, in_branch, others):
-        """مثال: زيت 1 لتر (المطلوب 10 قطعة، والموجود 4، وفي القاهرة 20)"""
+        """مثال: زيت 1 لتر (المطلوب 10 قطعة، والمتاح 4، وفي القاهرة 20)"""
         unit = product.uom_id
-        parts = ['المطلوب %.12g %s' % (unit.round(needed), unit.name), 'والموجود %.12g' % unit.round(in_branch)]
+        parts = ['المطلوب %.12g %s' % (unit.round(needed), unit.name), 'والمتاح %.12g' % unit.round(in_branch)]
         for branch in others:
             qty = unit.round(branch._get_free_qty(product))
             if qty > 0:
                 parts.append('وفي %s %.12g' % (branch.name, qty))
         return '%s (%s)' % (product.display_name, '، '.join(parts))
-
-    def _get_held_qty(self, product):
-        """ما حجزه المخزن لهذا الأمر نفسه في فرعه. ليس متاحًا لغيره، لكنه موجود له."""
-        moves = self.picking_ids.move_ids.filtered(
-            lambda move: move.product_id == product and move.state not in ('draft', 'done', 'cancel')
-            and move.location_id.warehouse_id.branch_id == self.branch_id)
-        return sum(move.uom_id._compute_quantity(move.quantity, product.uom_id) for move in moves)

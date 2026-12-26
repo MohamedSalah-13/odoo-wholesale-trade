@@ -53,10 +53,14 @@ class ResUsers(models.Model):
         return [('branch_id', 'in', branches.ids)] if branches.warehouse_ids else [('branch_id', '=', False)]
 
     def _get_default_warehouse_id(self):
-        """مخزن الأمر الجديد من فرع البائع. أودو يعطي الجميع أول مخزن في الشركة، وقد يكون لفرع آخر."""
+        """مخزن الأمر الجديد من المخازن التي يبيع منها. أودو يعطي الجميع أول مخزن في الشركة، وقد يكون لفرع آخر."""
         warehouse = super()._get_default_warehouse_id()
+        if not self:
+            return warehouse                 # أمر لم يُحدد بائعه بعد
         branches = self.sudo().branch_ids
-        if not branches or warehouse.branch_id in branches:
+        # مدير الإعدادات يبيع من أي مخزن، لكن لو له فرع فأوامره تبدأ فيه.
+        domain = self._get_sales_warehouse_domain() or (branches and [('branch_id', 'in', branches.ids)])
+        if not domain or warehouse.sudo().filtered_domain(domain):
             return warehouse
-        return self.env['stock.warehouse'].search([
-            ('company_id', '=', self.env.company.id), ('branch_id', 'in', branches.ids)], limit=1) or warehouse
+        return self.env['stock.warehouse'].search(
+            [('company_id', '=', self.env.company.id), *domain], limit=1) or warehouse

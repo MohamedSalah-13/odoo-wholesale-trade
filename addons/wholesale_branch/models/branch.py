@@ -1,5 +1,6 @@
 from odoo import api, fields, models
 from odoo.exceptions import UserError
+from odoo.fields import Domain
 
 
 class Branch(models.Model):
@@ -48,11 +49,29 @@ class Branch(models.Model):
         self.env.transaction.invalidate_access_cache()
         self.env.transaction.invalidate_ormcache()
 
-    def _get_free_qty(self, product):
-        """المتاح للبيع في كل مخازن الفرع: الموجود ناقص المحجوز لأوامر مؤكدة، كما يعرضه أودو في سطر الأمر."""
+    def _get_free_qty(self, product, order=None):
+        """المتاح للبيع في كل مخازن الفرع: الموجود ناقص ما ينتظر الخروج منها. order: أمر لا نطرح بضاعته هو.
+        لا يكفي طرح المحجوز: أمر من المحل بضاعته في المخزن الخلفي لا يحجز شيئًا حتى تُنقل، فتُباع مرتين.
+        """
         self.ensure_one()
-        # بلا مخازن: القائمة الفارغة عند أودو تعني كل مخازن الشركة.
-        return self.warehouse_ids and product.with_context(warehouse_id=self.warehouse_ids.ids).free_qty or 0.0
+        if not self.warehouse_ids:
+            return 0.0                       # القائمة الفارغة عند أودو تعني كل مخازن الشركة
+        product = product.with_context(warehouse_id=self.warehouse_ids.ids)
+        leaves_the_branch = product._get_domain_locations()[2]
+        moves = self.env['stock.move'].search(leaves_the_branch & Domain([
+            ('product_id', '=', product.id),
+            ('state', 'in', ('waiting', 'confirmed', 'partially_available', 'assigned')),
+            ('id', 'not in', order.picking_ids.move_ids.ids if order else [])]))
+        leaving = 0.0
+        for move in moves:
+            supply = move.move_orig_ids
+            if supply.filtered(lambda move: move.state not in ('done', 'cancel')) \
+                    or (move.procure_method == 'make_to_order' and not supply):
+                # بضاعته لم تصل بعد، من فرع آخر أو من المورد، فلا يأخذ من الموجود إلا ما حُجز له.
+                leaving += move.uom_id._compute_quantity(move.quantity, product.uom_id)
+            else:
+                leaving += move.product_qty
+        return product.qty_available - leaving
 
     @api.ondelete(at_uninstall=False)
     def _unlink_except_has_warehouses(self):
